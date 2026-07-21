@@ -1,6 +1,10 @@
 # somanyapikeys
 
+[![GitHub](https://img.shields.io/badge/GitHub-azoway%2Fsomanyapikeys-181717?logo=github)](https://github.com/azoway/somanyapikeys)
+
 OpenAI 兼容 API 中转站：多端点 Key 池、优先级调度、自动换 Key、探测标注、请求/调度日志、Web 管理台。
+
+仓库：<https://github.com/azoway/somanyapikeys>
 
 系统预置上游：[`https://integrate.api.nvidia.com/v1`](https://integrate.api.nvidia.com/v1)，也可添加任意 OpenAI 兼容自定义端点。
 
@@ -10,9 +14,10 @@ OpenAI 兼容 API 中转站：多端点 Key 池、优先级调度、自动换 Ke
 - **多 API 端点**：系统预置 NVIDIA；可自定义 OpenAI 兼容 base URL；Key 导入时绑定端点
 - **调度优先级**：Key 可设 0–1000 优先级，越大越优先；同优先级内轮询
 - **Key 池自动切换**：额度用尽、鉴权失败、限流时换 Key 重试（可配置次数）
-- **可选探测**：定时 / 手动探测（频率可配），标注 `valid` / `invalid` / `rate_limited` / `exhausted`
+- **可选探测**：定时 / 手动探测（频率可配）；用最小 `chat/completions` 校验 Key（**不用** `/models`，因 NVIDIA 对无效 Key 也返回 200）
 - **可选自动禁用**：失效或耗尽的 Key 自动 `enabled=false`
 - **请求日志 / 调度日志**：追溯每次客户端请求与选 Key 过程
+- **日志自动清理**：可配置保留条数与清理间隔，防止 SQLite 无限膨胀（默认开启）
 - **批量管理**：导入 / 导出 / 筛选 / 批量启停删除
 - **Web 管理台**：深色运维控制台
 
@@ -78,6 +83,13 @@ client = OpenAI(
 | `PROBE_CONCURRENCY` | `10` | 探测并发 |
 | `PROBE_AUTO_DISABLE` | `false` | 失效自动禁用 |
 | `PROBE_TIMEOUT` | `15s` | 单 Key 探测超时 |
+| `PROBE_MODEL` | `meta/llama-3.1-8b-instruct` | 探测用模型（需端点支持） |
+| `LOG_CLEANUP_ENABLED` | `true` | 启动时开启日志自动清理 |
+| `LOG_CLEANUP_INTERVAL` | `1h` | 清理间隔（1m–24h） |
+| `LOG_KEEP_REQUEST` | `5000` | 请求日志最多保留条数 |
+| `LOG_KEEP_SCHEDULE` | `15000` | 调度日志最多保留条数 |
+
+Web「设置」页可运行时改开关 / 间隔 / 保留条数，并支持立即清理；配置写入 SQLite meta，重启后仍生效。
 
 ## 管理 API（摘要）
 
@@ -93,7 +105,8 @@ client = OpenAI(
 | GET | `/admin/api/keys/export` | 导出纯文本 |
 | POST | `/admin/api/keys/batch` | `enable` / `disable` / `delete` |
 | POST | `/admin/api/probe` | `{"all":true}` 或 `{"ids":[1,2]}` |
-| GET/PUT | `/admin/api/settings` | 探测开关、频率、自动禁用 |
+| GET/PUT | `/admin/api/settings` | 探测 / 日志清理开关、频率、保留条数 |
+| POST | `/admin/api/logs/cleanup` | 立即执行一次日志清理 |
 | GET | `/admin/api/logs/requests` | 请求日志 |
 | GET | `/admin/api/logs/schedule` | 调度日志 |
 

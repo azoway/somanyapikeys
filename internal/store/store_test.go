@@ -2,10 +2,76 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestTrimLogs(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+	for i := 0; i < 20; i++ {
+		rid := fmt.Sprintf("r-%d", i)
+		if err := st.InsertRequestLog(ctx, RequestLog{
+			RequestID:  rid,
+			Method:     "POST",
+			Path:       "/v1/chat/completions",
+			StatusCode: 200,
+			Success:    true,
+			CreatedAt:  now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < 2; j++ {
+			if err := st.InsertScheduleLog(ctx, ScheduleLog{
+				RequestID: rid,
+				Attempt:   j + 1,
+				KeyID:     1,
+				KeyPrefix: "nvapi-xx",
+				Action:    "selected",
+				CreatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	reqN, schedN, err := st.LogCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqN != 20 || schedN != 40 {
+		t.Fatalf("counts req=%d sched=%d", reqN, schedN)
+	}
+
+	res, err := st.TrimLogs(ctx, TrimLogsOpts{KeepRequest: 5, KeepSchedule: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequestDeleted != 15 || res.ScheduleDeleted != 30 {
+		t.Fatalf("deleted req=%d sched=%d", res.RequestDeleted, res.ScheduleDeleted)
+	}
+	if res.RequestTotal != 5 || res.ScheduleTotal != 10 {
+		t.Fatalf("totals req=%d sched=%d", res.RequestTotal, res.ScheduleTotal)
+	}
+
+	// Second pass should delete nothing.
+	res2, err := st.TrimLogs(ctx, TrimLogsOpts{KeepRequest: 5, KeepSchedule: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.RequestDeleted != 0 || res2.ScheduleDeleted != 0 {
+		t.Fatalf("expected no-op, got %+v", res2)
+	}
+}
 
 func TestImportListPick(t *testing.T) {
 	dir := t.TempDir()

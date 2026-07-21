@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,18 +13,20 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/auth"
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
+	"github.com/azaslaq/somanyapikeys/internal/logclean"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/proxy"
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
 
 type Options struct {
-	Config  *config.Config
-	Store   *store.Store
-	Pool    *keypool.Pool
-	Probe   *probe.Worker
-	WebFS   fs.FS
-	Log     *slog.Logger
+	Config    *config.Config
+	Store     *store.Store
+	Pool      *keypool.Pool
+	Probe     *probe.Worker
+	LogClean  *logclean.Worker
+	WebFS     fs.FS
+	Log       *slog.Logger
 }
 
 func New(opts Options) http.Handler {
@@ -50,10 +53,11 @@ func New(opts Options) http.Handler {
 
 	// Admin API
 	api := &admin.API{
-		Store:  opts.Store,
-		Pool:   opts.Pool,
-		Probe:  opts.Probe,
-		Config: opts.Config,
+		Store:    opts.Store,
+		Pool:     opts.Pool,
+		Probe:    opts.Probe,
+		LogClean: opts.LogClean,
+		Config:   opts.Config,
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
@@ -165,7 +169,7 @@ func (w *statusWriter) Flush() {
 // Ensure interface for streaming
 var _ http.Flusher = (*statusWriter)(nil)
 
-func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.Pool, pr *probe.Worker, cfg *config.Config) {
+func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.Pool, pr *probe.Worker, lc *logclean.Worker, cfg *config.Config) {
 	if v, _ := st.GetMeta(ctx, "probe_enabled"); v != "" {
 		pr.SetEnabled(v == "true" || v == "1")
 	} else {
@@ -181,6 +185,40 @@ func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.
 	if v, _ := st.GetMeta(ctx, "probe_interval"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute {
 			pr.SetInterval(d)
+		}
+	}
+
+	// Log cleanup: meta overrides env defaults.
+	if lc == nil {
+		return
+	}
+	lc.SetKeep(cfg.LogKeepRequest, cfg.LogKeepSchedule)
+	lc.SetInterval(cfg.LogCleanupInterval)
+	lc.SetEnabled(cfg.LogCleanupEnabled)
+
+	if v, _ := st.GetMeta(ctx, "log_cleanup_enabled"); v != "" {
+		lc.SetEnabled(v == "true" || v == "1")
+	}
+	if v, _ := st.GetMeta(ctx, "log_cleanup_interval"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute {
+			lc.SetInterval(d)
+		}
+	}
+	if v, _ := st.GetMeta(ctx, "log_keep_request"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 100 {
+			lc.SetKeep(n, lc.KeepSchedule())
+		}
+	}
+	if v, _ := st.GetMeta(ctx, "log_keep_schedule"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 100 {
+			lc.SetKeep(lc.KeepRequest(), n)
+		}
+	}
+	if v, _ := st.GetMeta(ctx, "log_cleanup_last_at"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			// seed LastRunAt via a private path — store in worker by running nothing;
+			// LastRunAt is only set after Run; expose via meta in settings instead.
+			_ = t
 		}
 	}
 }

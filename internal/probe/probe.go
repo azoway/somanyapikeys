@@ -1,7 +1,9 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,10 +17,16 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
 
+// DefaultProbeModel is used when PROBE_MODEL is unset.
+// Keep max_tokens=1 to minimize quota burn.
+const DefaultProbeModel = "meta/llama-3.1-8b-instruct"
+
 type Worker struct {
 	Store       *store.Store
 	Pool        *keypool.Pool
 	DefaultBase string // fallback if key has no endpoint
+	// ProbeModel is the model id for the lightweight chat probe.
+	ProbeModel  string
 	Client      *http.Client
 	Concurrency int
 	Timeout     time.Duration
@@ -168,6 +176,11 @@ func (w *Worker) runKeys(ctx context.Context, keys []store.APIKey) (*RunResult, 
 	return res, nil
 }
 
+// probeOne validates a key with a minimal chat completion request.
+//
+// IMPORTANT: NVIDIA (and some OpenAI-compatible gateways) serve GET /v1/models
+// without authenticating the API key — invalid keys still get HTTP 200.
+// Therefore we MUST NOT use /models as the sole probe.
 func (w *Worker) probeOne(ctx context.Context, k store.APIKey) (bool, keypool.ClassifyResult) {
 	timeout := w.Timeout
 	if timeout <= 0 {
@@ -180,12 +193,27 @@ func (w *Worker) probeOne(ctx context.Context, k store.APIKey) (bool, keypool.Cl
 	if base == "" {
 		base = strings.TrimRight(w.DefaultBase, "/")
 	}
-	url := base + "/models"
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
+	url := base + "/chat/completions"
+
+	model := strings.TrimSpace(w.ProbeModel)
+	if model == "" {
+		model = DefaultProbeModel
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "user", "content": "ping"},
+		},
+		"max_tokens": 1,
+		"stream":     false,
+	})
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return false, keypool.ClassifyResult{Status: store.StatusError, Message: err.Error(), Retryable: true}
 	}
 	req.Header.Set("Authorization", "Bearer "+k.Key)
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "somanyapikeys-probe/1.0")
 
 	client := w.Client
@@ -198,11 +226,66 @@ func (w *Worker) probeOne(ctx context.Context, k store.APIKey) (bool, keypool.Cl
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	return InterpretProbeResponse(resp.StatusCode, string(body))
+}
+
+// InterpretProbeResponse decides whether a probe HTTP response means the key is usable.
+//
+// Rules:
+//   - 2xx → valid (chat succeeded)
+//   - 401/403 → invalid / exhausted (via Classify)
+//   - 429 → rate_limited
+//   - 400/404 that look like model/path/business errors (not auth) → treat as valid
+//     because the upstream accepted the credential
+//   - other errors → classified failure
+func InterpretProbeResponse(statusCode int, body string) (bool, keypool.ClassifyResult) {
+	if statusCode >= 200 && statusCode < 300 {
 		return true, keypool.ClassifyResult{Status: store.StatusValid}
 	}
-	cr := keypool.Classify(resp.StatusCode, string(body))
+
+	cr := keypool.Classify(statusCode, body)
+	lower := strings.ToLower(body)
+
+	// Auth/quota failures must never be treated as valid.
+	if statusCode == 401 || statusCode == 403 || statusCode == 402 {
+		return false, cr
+	}
+	if cr.Status == store.StatusInvalid || cr.Status == store.StatusExhausted {
+		return false, cr
+	}
+	if statusCode == 429 || cr.Status == store.StatusRateLimited {
+		return false, cr
+	}
+
+	// Non-auth client errors after a chat call usually mean the key was accepted
+	// (e.g. unknown model, bad request shape). Mark key valid with a note.
+	if statusCode == 400 || statusCode == 404 || statusCode == 422 {
+		authHints := []string{
+			"invalid api key", "incorrect api key", "invalid_api_key",
+			"unauthorized", "forbidden", "authentication", "authorization failed",
+			"not authorized", "api key not found", "revoked",
+		}
+		for _, h := range authHints {
+			if strings.Contains(lower, h) {
+				return false, keypool.ClassifyResult{
+					Status: store.StatusInvalid, Retryable: true, Disable: true, Message: truncate(body, 240),
+				}
+			}
+		}
+		msg := "auth accepted; upstream business error: " + truncate(body, 180)
+		return true, keypool.ClassifyResult{Status: store.StatusValid, Message: msg}
+	}
+
 	return false, cr
+}
+
+func truncate(s string, n int) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 func (w *Worker) Running() bool {

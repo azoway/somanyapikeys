@@ -10,15 +10,17 @@ import (
 
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
+	"github.com/azaslaq/somanyapikeys/internal/logclean"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
 
 type API struct {
-	Store  *store.Store
-	Pool   *keypool.Pool
-	Probe  *probe.Worker
-	Config *config.Config
+	Store    *store.Store
+	Pool     *keypool.Pool
+	Probe    *probe.Worker
+	LogClean *logclean.Worker
+	Config   *config.Config
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
@@ -33,6 +35,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/api/probe", a.probe)
 	mux.HandleFunc("GET /admin/api/settings", a.getSettings)
 	mux.HandleFunc("PUT /admin/api/settings", a.putSettings)
+	mux.HandleFunc("POST /admin/api/logs/cleanup", a.runLogCleanup)
 	mux.HandleFunc("GET /admin/api/config", a.publicConfig)
 
 	mux.HandleFunc("GET /admin/api/endpoints", a.listEndpoints)
@@ -49,7 +52,7 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"upstream":               a.Config.Upstream,
 		"listen":                 a.Config.Listen,
 		"retry_max_key_switches": a.Config.RetryMaxKeySwitches,
@@ -58,7 +61,14 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"probe_interval":         a.Probe.Interval().String(),
 		"probe_auto_disable":     a.Pool.AutoDisable(),
 		"probe_running":          a.Probe.Running(),
-	})
+	}
+	if a.LogClean != nil {
+		out["log_cleanup_enabled"] = a.LogClean.Enabled()
+		out["log_cleanup_interval"] = a.LogClean.Interval().String()
+		out["log_keep_request"] = a.LogClean.KeepRequest()
+		out["log_keep_schedule"] = a.LogClean.KeepSchedule()
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {
@@ -286,19 +296,43 @@ func (a *API) probe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"probe_enabled":      a.Probe.Enabled(),
 		"probe_auto_disable": a.Pool.AutoDisable(),
 		"probe_interval":     a.Probe.Interval().String(),
 		"probe_concurrency":  a.Config.ProbeConcurrency,
 		"probe_running":      a.Probe.Running(),
-	})
+	}
+	if a.LogClean != nil {
+		out["log_cleanup_enabled"] = a.LogClean.Enabled()
+		out["log_cleanup_interval"] = a.LogClean.Interval().String()
+		out["log_keep_request"] = a.LogClean.KeepRequest()
+		out["log_keep_schedule"] = a.LogClean.KeepSchedule()
+		out["log_cleanup_running"] = a.LogClean.Running()
+		if t := a.LogClean.LastRunAt(); t != nil {
+			out["log_cleanup_last_at"] = t.Format(time.RFC3339)
+		} else if v, _ := a.Store.GetMeta(r.Context(), "log_cleanup_last_at"); v != "" {
+			out["log_cleanup_last_at"] = v
+		}
+		delR, delS := a.LogClean.LastDeleted()
+		out["log_cleanup_last_deleted_request"] = delR
+		out["log_cleanup_last_deleted_schedule"] = delS
+	}
+	if reqN, schedN, err := a.Store.LogCounts(r.Context()); err == nil {
+		out["log_request_count"] = reqN
+		out["log_schedule_count"] = schedN
+	}
+	writeJSON(w, 200, out)
 }
 
 type settingsReq struct {
-	ProbeEnabled     *bool   `json:"probe_enabled"`
-	ProbeAutoDisable *bool   `json:"probe_auto_disable"`
-	ProbeInterval    *string `json:"probe_interval"`
+	ProbeEnabled       *bool   `json:"probe_enabled"`
+	ProbeAutoDisable   *bool   `json:"probe_auto_disable"`
+	ProbeInterval      *string `json:"probe_interval"`
+	LogCleanupEnabled  *bool   `json:"log_cleanup_enabled"`
+	LogCleanupInterval *string `json:"log_cleanup_interval"`
+	LogKeepRequest     *int    `json:"log_keep_request"`
+	LogKeepSchedule    *int    `json:"log_keep_schedule"`
 }
 
 func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +366,72 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		a.Probe.SetInterval(d)
 		_ = a.Store.SetMeta(r.Context(), "probe_interval", d.String())
 	}
+
+	if a.LogClean != nil {
+		if req.LogCleanupEnabled != nil {
+			a.LogClean.SetEnabled(*req.LogCleanupEnabled)
+			_ = a.Store.SetMeta(r.Context(), "log_cleanup_enabled", strconv.FormatBool(*req.LogCleanupEnabled))
+		}
+		if req.LogCleanupInterval != nil {
+			d, err := time.ParseDuration(strings.TrimSpace(*req.LogCleanupInterval))
+			if err != nil {
+				writeErr(w, 400, "invalid log_cleanup_interval, use Go duration like 1h, 6h")
+				return
+			}
+			if d < time.Minute {
+				writeErr(w, 400, "log_cleanup_interval minimum is 1m")
+				return
+			}
+			if d > 24*time.Hour {
+				writeErr(w, 400, "log_cleanup_interval maximum is 24h")
+				return
+			}
+			a.LogClean.SetInterval(d)
+			_ = a.Store.SetMeta(r.Context(), "log_cleanup_interval", d.String())
+		}
+		keepReq := a.LogClean.KeepRequest()
+		keepSched := a.LogClean.KeepSchedule()
+		changed := false
+		if req.LogKeepRequest != nil {
+			if *req.LogKeepRequest < 100 || *req.LogKeepRequest > 1_000_000 {
+				writeErr(w, 400, "log_keep_request must be 100–1000000")
+				return
+			}
+			keepReq = *req.LogKeepRequest
+			changed = true
+		}
+		if req.LogKeepSchedule != nil {
+			if *req.LogKeepSchedule < 100 || *req.LogKeepSchedule > 3_000_000 {
+				writeErr(w, 400, "log_keep_schedule must be 100–3000000")
+				return
+			}
+			keepSched = *req.LogKeepSchedule
+			changed = true
+		}
+		if changed {
+			a.LogClean.SetKeep(keepReq, keepSched)
+			_ = a.Store.SetMeta(r.Context(), "log_keep_request", strconv.Itoa(a.LogClean.KeepRequest()))
+			_ = a.Store.SetMeta(r.Context(), "log_keep_schedule", strconv.Itoa(a.LogClean.KeepSchedule()))
+		}
+	}
 	a.getSettings(w, r)
+}
+
+func (a *API) runLogCleanup(w http.ResponseWriter, r *http.Request) {
+	if a.LogClean == nil {
+		writeErr(w, 503, "log cleanup not available")
+		return
+	}
+	res, err := a.LogClean.Run(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if res == nil {
+		writeJSON(w, 200, map[string]any{"ok": true, "message": "cleanup already running"})
+		return
+	}
+	writeJSON(w, 200, res)
 }
 
 /* ── Endpoints ── */

@@ -214,6 +214,95 @@ a {
   gap: 8px;
 }
 
+/* GitHub source links */
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  text-decoration: none;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.github-link svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.github-link:hover {
+  color: var(--text-1);
+}
+
+.github-link-side {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-3);
+  justify-content: flex-start;
+}
+
+.github-link-side:hover {
+  color: var(--text-1);
+  border-color: var(--text-3);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.github-link-top.icon-btn {
+  text-decoration: none;
+  color: var(--text-2);
+}
+
+.github-link-top.icon-btn:hover {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.github-link-top svg {
+  width: 18px;
+  height: 18px;
+}
+
+.github-link-login {
+  justify-content: center;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-3);
+  padding: 8px 0 0;
+}
+
+.github-link-login:hover {
+  color: var(--accent);
+}
+
+.login-github {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: center;
+}
+
+.about-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+
+.github-link-about.btn {
+  text-decoration: none;
+}
+
+.github-link-about svg {
+  width: 15px;
+  height: 15px;
+}
+
 .pill-status {
   display: inline-flex;
   align-items: center;

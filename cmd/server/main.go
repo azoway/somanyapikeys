@@ -12,6 +12,7 @@ import (
 
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
+	"github.com/azaslaq/somanyapikeys/internal/logclean"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/proxy"
 	"github.com/azaslaq/somanyapikeys/internal/server"
@@ -48,6 +49,7 @@ func main() {
 		Store:       st,
 		Pool:        pool,
 		DefaultBase: cfg.Upstream,
+		ProbeModel:  cfg.ProbeModel,
 		Client:      client,
 		Concurrency: cfg.ProbeConcurrency,
 		Timeout:     cfg.ProbeTimeout,
@@ -55,20 +57,30 @@ func main() {
 	}
 	pr.SetInterval(cfg.ProbeInterval)
 
+	lc := &logclean.Worker{
+		Store: st,
+		Log:   log,
+	}
+	lc.SetKeep(cfg.LogKeepRequest, cfg.LogKeepSchedule)
+	lc.SetInterval(cfg.LogCleanupInterval)
+	lc.SetEnabled(cfg.LogCleanupEnabled)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	server.RestoreRuntimeSettings(ctx, st, pool, pr, cfg)
+	server.RestoreRuntimeSettings(ctx, st, pool, pr, lc, cfg)
 	pr.Start(ctx)
+	lc.Start(ctx)
 
 	var webFS fs.FS = web.Files
 
 	handler := server.New(server.Options{
-		Config: cfg,
-		Store:  st,
-		Pool:   pool,
-		Probe:  pr,
-		WebFS:  webFS,
-		Log:    log,
+		Config:   cfg,
+		Store:    st,
+		Pool:     pool,
+		Probe:    pr,
+		LogClean: lc,
+		WebFS:    webFS,
+		Log:      log,
 	})
 
 	srv := &http.Server{
@@ -82,6 +94,9 @@ func main() {
 			"addr", cfg.Listen,
 			"upstream", cfg.Upstream,
 			"probe", pr.Enabled(),
+			"log_cleanup", lc.Enabled(),
+			"log_keep_request", lc.KeepRequest(),
+			"log_keep_schedule", lc.KeepSchedule(),
 		)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("server", "err", err)

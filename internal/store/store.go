@@ -1076,21 +1076,83 @@ FROM schedule_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	return out, total, rows.Err()
 }
 
-func (s *Store) TrimLogs(ctx context.Context, keep int) error {
-	if keep <= 0 {
-		keep = 5000
+// TrimLogsOpts controls how many newest rows to retain.
+type TrimLogsOpts struct {
+	KeepRequest  int // newest request_logs to keep; <=0 uses 5000
+	KeepSchedule int // newest schedule_logs to keep; <=0 uses KeepRequest*3
+}
+
+// TrimLogsResult is the outcome of a retention pass.
+type TrimLogsResult struct {
+	RequestDeleted  int64 `json:"request_deleted"`
+	ScheduleDeleted int64 `json:"schedule_deleted"`
+	RequestKept     int   `json:"request_kept"`
+	ScheduleKept    int   `json:"schedule_kept"`
+	RequestTotal    int64 `json:"request_total"`
+	ScheduleTotal   int64 `json:"schedule_total"`
+}
+
+// LogCounts returns current row counts for both log tables.
+func (s *Store) LogCounts(ctx context.Context) (req int64, sched int64, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM request_logs`).Scan(&req); err != nil {
+		return 0, 0, err
 	}
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schedule_logs`).Scan(&sched); err != nil {
+		return 0, 0, err
+	}
+	return req, sched, nil
+}
+
+// TrimLogs keeps the newest N request/schedule rows and deletes the rest.
+// Safe to call periodically; no-op when tables are already under the limit.
+func (s *Store) TrimLogs(ctx context.Context, opts TrimLogsOpts) (*TrimLogsResult, error) {
+	keepReq := opts.KeepRequest
+	if keepReq <= 0 {
+		keepReq = 5000
+	}
+	if keepReq > 1_000_000 {
+		keepReq = 1_000_000
+	}
+	keepSched := opts.KeepSchedule
+	if keepSched <= 0 {
+		keepSched = keepReq * 3
+	}
+	if keepSched > 3_000_000 {
+		keepSched = 3_000_000
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.db.ExecContext(ctx, `
+
+	res := &TrimLogsResult{RequestKept: keepReq, ScheduleKept: keepSched}
+
+	r, err := s.db.ExecContext(ctx, `
 DELETE FROM request_logs WHERE id NOT IN (
   SELECT id FROM request_logs ORDER BY id DESC LIMIT ?
-)`, keep)
-	_, _ = s.db.ExecContext(ctx, `
+)`, keepReq)
+	if err != nil {
+		return nil, fmt.Errorf("trim request_logs: %w", err)
+	}
+	if n, e := r.RowsAffected(); e == nil {
+		res.RequestDeleted = n
+	}
+
+	r, err = s.db.ExecContext(ctx, `
 DELETE FROM schedule_logs WHERE id NOT IN (
   SELECT id FROM schedule_logs ORDER BY id DESC LIMIT ?
-)`, keep*3)
-	return nil
+)`, keepSched)
+	if err != nil {
+		return nil, fmt.Errorf("trim schedule_logs: %w", err)
+	}
+	if n, e := r.RowsAffected(); e == nil {
+		res.ScheduleDeleted = n
+	}
+
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM request_logs`).Scan(&res.RequestTotal)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schedule_logs`).Scan(&res.ScheduleTotal)
+	return res, nil
 }
 
 type scannable interface {

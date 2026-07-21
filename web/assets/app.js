@@ -122,6 +122,8 @@ function shortURL(u) {
   }
 }
 
+const GITHUB_URL = "https://github.com/azoway/somanyapikeys";
+
 function icon(name) {
   const paths = {
     gauge: `<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.36.54.96.9 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>`,
@@ -139,8 +141,15 @@ function icon(name) {
     plug: `<path d="M12 22v-5M9 8V2m6 6V2M7 8h10v4a5 5 0 0 1-10 0V8Z"/>`,
     list: `<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>`,
     layers: `<path d="m12 2 9 4.5-9 4.5L3 6.5 12 2Zm0 9 9 4.5-9 4.5-9-4.5L12 11Z"/>`,
+    // Octocat mark (filled)
+    github: `<path fill="currentColor" stroke="none" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3Z"/>`,
   };
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ""}</svg>`;
+}
+
+function githubLink(className = "", label = "") {
+  const text = label ? `<span>${escapeHtml(label)}</span>` : "";
+  return `<a class="${className}" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" title="GitHub · azoway/somanyapikeys" aria-label="Open GitHub repository">${icon("github")}${text}</a>`;
 }
 
 function badge(status) {
@@ -184,6 +193,9 @@ function renderLogin() {
         <div class="login-hint">
           环境变量 ADMIN_TOKEN · 代理鉴权使用 GATEWAY_TOKEN<br/>
           客户端 base_url → http://host:port/v1
+        </div>
+        <div class="login-github">
+          ${githubLink("github-link github-link-login", "GitHub")}
         </div>
       </div>
     </div>`;
@@ -254,6 +266,7 @@ function shell(title, bodyHTML) {
             <span class="dot ${state.settings?.probe_enabled ? "ok" : ""}"></span>
             <span>探测 ${state.settings?.probe_enabled ? "开 · " + intervalLabel : "关"}</span>
           </div>
+          ${githubLink("github-link github-link-side", "Source")}
         </div>
       </aside>
       <div class="main">
@@ -263,6 +276,7 @@ function shell(title, bodyHTML) {
             <div class="topbar-meta">${state.endpoints?.length || 0} 端点 · OpenAI 兼容代理</div>
           </div>
           <div class="topbar-actions">
+            ${githubLink("icon-btn github-link-top", "")}
             <button class="btn btn-ghost btn-sm" id="btn-refresh" title="刷新">${icon("refresh")} 刷新</button>
             <button class="btn btn-ghost btn-sm" id="btn-logout" title="退出">${icon("logout")}</button>
           </div>
@@ -592,7 +606,7 @@ function pageProbe() {
       <div class="panel-head">
         <div>
           <div class="panel-title">Key 探测</div>
-          <div class="panel-sub">对各 Key 绑定端点的 GET /models 做轻量校验</div>
+          <div class="panel-sub">对各 Key 发最小 chat/completions（max_tokens=1）校验鉴权；不用 /models（NVIDIA 对坏 Key 也返回 200）</div>
         </div>
       </div>
       <div class="panel-body">
@@ -765,8 +779,93 @@ function pageSchedLogs() {
 
 function pageSettings() {
   const c = state.config || {};
+  const s = state.settings || {};
+  const cleanupOn = !!s.log_cleanup_enabled;
+  const interval = normalizeInterval(s.log_cleanup_interval || "1h");
+  const keepReq = s.log_keep_request ?? 5000;
+  const keepSched = s.log_keep_schedule ?? 15000;
+  const reqCount = s.log_request_count ?? "—";
+  const schedCount = s.log_schedule_count ?? "—";
+  const lastAt = s.log_cleanup_last_at ? fmtTime(s.log_cleanup_last_at) : "尚未执行";
+  const intervalPresets = [
+    { v: "15m", label: "15 分钟" },
+    { v: "30m", label: "30 分钟" },
+    { v: "1h", label: "1 小时" },
+    { v: "6h", label: "6 小时" },
+    { v: "12h", label: "12 小时" },
+    { v: "24h", label: "24 小时" },
+  ];
+  const keepPresets = [
+    { req: 1000, sched: 3000, label: "1k / 3k" },
+    { req: 5000, sched: 15000, label: "5k / 15k" },
+    { req: 20000, sched: 60000, label: "20k / 60k" },
+    { req: 50000, sched: 150000, label: "50k / 150k" },
+  ];
   return `
     <div class="settings-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">日志自动清理</div>
+            <div class="panel-sub">限制 request_logs / schedule_logs 行数，避免 SQLite 无限膨胀</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">启用自动清理</div>
+              <div class="setting-desc">按间隔删除超出保留条数的旧日志（默认开启）</div>
+            </div>
+            <button class="toggle ${cleanupOn ? "on" : ""}" id="tog-log-cleanup"></button>
+          </div>
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">清理间隔</div>
+              <div class="setting-desc">当前 <span class="code">${escapeHtml(interval)}</span> · 启动约 30s 后也会跑一次</div>
+            </div>
+            <div class="interval-controls">
+              <div class="seg" id="log-interval-seg">
+                ${intervalPresets
+                  .map(
+                    (p) =>
+                      `<button type="button" data-log-interval="${p.v}" class="${p.v === interval ? "active" : ""}">${p.label}</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">保留条数</div>
+              <div class="setting-desc">请求日志 / 调度日志 · 当前 <span class="code">${fmtNum(keepReq)}</span> / <span class="code">${fmtNum(keepSched)}</span></div>
+            </div>
+            <div class="interval-controls">
+              <div class="seg" id="log-keep-seg">
+                ${keepPresets
+                  .map(
+                    (p) =>
+                      `<button type="button" data-keep-req="${p.req}" data-keep-sched="${p.sched}" class="${p.req === keepReq && p.sched === keepSched ? "active" : ""}">${p.label}</button>`
+                  )
+                  .join("")}
+              </div>
+              <div class="toolbar" style="margin-top:10px;flex-wrap:wrap">
+                <input class="input input-sm" id="keep-req-custom" type="number" min="100" max="1000000" style="width:110px" placeholder="请求条数" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepReq}" />
+                <input class="input input-sm" id="keep-sched-custom" type="number" min="100" max="3000000" style="width:110px" placeholder="调度条数" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepSched}" />
+                <button class="btn btn-secondary btn-sm" id="btn-keep-custom">应用</button>
+              </div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">当前库存</div>
+              <div class="setting-desc mono">请求 ${fmtNum(reqCount)} · 调度 ${fmtNum(schedCount)} · 上次清理 ${escapeHtml(lastAt)}</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-log-cleanup-now" ${s.log_cleanup_running ? "disabled" : ""}>
+              ${s.log_cleanup_running ? "清理中…" : "立即清理"}
+            </button>
+          </div>
+        </div>
+      </div>
       <div class="panel">
         <div class="panel-head"><div class="panel-title">运行时</div></div>
         <div class="panel-body">
@@ -784,6 +883,9 @@ function pageSettings() {
             <li><span class="code">ADMIN_TOKEN</span> 管理 API / Web</li>
             <li><span class="code">DB_PATH</span> SQLite 路径</li>
             <li><span class="code">PROBE_ENABLED</span> / <span class="code">PROBE_INTERVAL</span></li>
+            <li><span class="code">LOG_CLEANUP_ENABLED</span> 日志自动清理（默认 true）</li>
+            <li><span class="code">LOG_KEEP_REQUEST</span> / <span class="code">LOG_KEEP_SCHEDULE</span> 保留条数</li>
+            <li><span class="code">LOG_CLEANUP_INTERVAL</span> 清理间隔（默认 1h）</li>
             <li><span class="code">UPSTREAM</span> 默认上游（Key 无端点时回退）</li>
           </ul>
         </div>
@@ -798,6 +900,10 @@ function pageAbout() {
         <div class="about-kicker">OpenAI-compatible key pool gateway</div>
         <h2 class="about-title">somanyapikeys</h2>
         <p class="about-lead">多端点、带优先级的 API Key 中转站。默认对接 NVIDIA Integrate API，也可接入任意 OpenAI 兼容上游。对客户端只暴露一个稳定入口，内部自动选 Key、换 Key、记日志。</p>
+        <div class="about-actions">
+          ${githubLink("btn btn-secondary btn-sm github-link-about", "GitHub 仓库")}
+          <span class="muted mono" style="font-size:12px">${escapeHtml(GITHUB_URL.replace("https://", ""))}</span>
+        </div>
       </div>
     </div>
     <div class="settings-grid">
@@ -812,6 +918,7 @@ function pageAbout() {
             <li><strong>自动切换</strong>：限流 / 失效 / 额度用尽时换 Key 重试。</li>
             <li><strong>探测</strong>：定时/手动校验，可自动禁用失效 Key。</li>
             <li><strong>请求日志 + 调度日志</strong>：完整追溯每次选 Key 与上游结果。</li>
+            <li><strong>日志自动清理</strong>：可配置保留条数与间隔，防止数据库无限膨胀。</li>
           </ul>
         </div>
       </div>
@@ -870,6 +977,9 @@ async function render() {
     if (state.page === "import" || state.page === "endpoints" || state.page === "keys") await loadEndpoints();
     if (state.page === "reqlogs") await loadReqLogs();
     if (state.page === "schedlogs") await loadSchedLogs();
+    if (state.page === "settings" || state.page === "probe") {
+      state.settings = await api("/admin/api/settings");
+    }
   } catch (err) {
     if (err.status === 401) {
       state.token = "";
@@ -1221,6 +1331,88 @@ function bindPage() {
     $("#sched-next")?.addEventListener("click", () => {
       state.schedOffset += 50;
       render();
+    });
+  }
+
+  if (state.page === "settings") {
+    $("#tog-log-cleanup")?.addEventListener("click", async () => {
+      const next = !state.settings?.log_cleanup_enabled;
+      try {
+        state.settings = await api("/admin/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ log_cleanup_enabled: next }),
+        });
+        toast(next ? "已开启日志自动清理" : "已关闭日志自动清理");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#log-interval-seg")?.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          state.settings = await api("/admin/api/settings", {
+            method: "PUT",
+            body: JSON.stringify({ log_cleanup_interval: btn.dataset.logInterval }),
+          });
+          toast(`清理间隔已设为 ${normalizeInterval(state.settings.log_cleanup_interval)}`);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    $("#log-keep-seg")?.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          state.settings = await api("/admin/api/settings", {
+            method: "PUT",
+            body: JSON.stringify({
+              log_keep_request: Number(btn.dataset.keepReq),
+              log_keep_schedule: Number(btn.dataset.keepSched),
+            }),
+          });
+          toast(`保留条数：请求 ${fmtNum(state.settings.log_keep_request)} / 调度 ${fmtNum(state.settings.log_keep_schedule)}`);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    $("#btn-keep-custom")?.addEventListener("click", async () => {
+      const req = Number(($("#keep-req-custom")?.value || "").trim());
+      const sched = Number(($("#keep-sched-custom")?.value || "").trim());
+      if (!Number.isFinite(req) || req < 100) {
+        toast("请求保留条数至少 100", "err");
+        return;
+      }
+      if (!Number.isFinite(sched) || sched < 100) {
+        toast("调度保留条数至少 100", "err");
+        return;
+      }
+      try {
+        state.settings = await api("/admin/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ log_keep_request: req, log_keep_schedule: sched }),
+        });
+        toast(`保留条数：请求 ${fmtNum(state.settings.log_keep_request)} / 调度 ${fmtNum(state.settings.log_keep_schedule)}`);
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-log-cleanup-now")?.addEventListener("click", async () => {
+      try {
+        toast("正在清理…");
+        const res = await api("/admin/api/logs/cleanup", { method: "POST" });
+        const delR = res.request_deleted ?? 0;
+        const delS = res.schedule_deleted ?? 0;
+        toast(`清理完成：删除请求 ${fmtNum(delR)} · 调度 ${fmtNum(delS)}`);
+        state.settings = await api("/admin/api/settings");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
   }
 }
