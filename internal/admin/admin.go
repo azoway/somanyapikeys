@@ -1,0 +1,490 @@
+package admin
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/azaslaq/somanyapikeys/internal/config"
+	"github.com/azaslaq/somanyapikeys/internal/keypool"
+	"github.com/azaslaq/somanyapikeys/internal/probe"
+	"github.com/azaslaq/somanyapikeys/internal/store"
+)
+
+type API struct {
+	Store  *store.Store
+	Pool   *keypool.Pool
+	Probe  *probe.Worker
+	Config *config.Config
+}
+
+func (a *API) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /admin/api/health", a.health)
+	mux.HandleFunc("GET /admin/api/stats", a.stats)
+	mux.HandleFunc("GET /admin/api/keys", a.listKeys)
+	mux.HandleFunc("POST /admin/api/keys/import", a.importKeys)
+	mux.HandleFunc("GET /admin/api/keys/export", a.exportKeys)
+	mux.HandleFunc("POST /admin/api/keys/batch", a.batchKeys)
+	mux.HandleFunc("PATCH /admin/api/keys/{id}", a.patchKey)
+	mux.HandleFunc("DELETE /admin/api/keys/{id}", a.deleteKey)
+	mux.HandleFunc("POST /admin/api/probe", a.probe)
+	mux.HandleFunc("GET /admin/api/settings", a.getSettings)
+	mux.HandleFunc("PUT /admin/api/settings", a.putSettings)
+	mux.HandleFunc("GET /admin/api/config", a.publicConfig)
+
+	mux.HandleFunc("GET /admin/api/endpoints", a.listEndpoints)
+	mux.HandleFunc("POST /admin/api/endpoints", a.createEndpoint)
+	mux.HandleFunc("PATCH /admin/api/endpoints/{id}", a.patchEndpoint)
+	mux.HandleFunc("DELETE /admin/api/endpoints/{id}", a.deleteEndpoint)
+
+	mux.HandleFunc("GET /admin/api/logs/requests", a.listRequestLogs)
+	mux.HandleFunc("GET /admin/api/logs/schedule", a.listScheduleLogs)
+}
+
+func (a *API) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"ok": true, "time": time.Now().UTC()})
+}
+
+func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"upstream":               a.Config.Upstream,
+		"listen":                 a.Config.Listen,
+		"retry_max_key_switches": a.Config.RetryMaxKeySwitches,
+		"rate_limit_cooldown":    a.Config.RateLimitCooldown.String(),
+		"probe_enabled":          a.Probe.Enabled(),
+		"probe_interval":         a.Probe.Interval().String(),
+		"probe_auto_disable":     a.Pool.AutoDisable(),
+		"probe_running":          a.Probe.Running(),
+	})
+}
+
+func (a *API) stats(w http.ResponseWriter, r *http.Request) {
+	st, err := a.Store.Stats(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	st.ProbeEnabled = a.Probe.Enabled()
+	st.ProbeAutoDisable = a.Pool.AutoDisable()
+	writeJSON(w, 200, st)
+}
+
+func (a *API) listKeys(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.KeyFilter{
+		Status: q.Get("status"),
+		Query:  q.Get("q"),
+	}
+	if e := q.Get("enabled"); e == "true" || e == "1" {
+		v := true
+		f.Enabled = &v
+	} else if e == "false" || e == "0" {
+		v := false
+		f.Enabled = &v
+	}
+	if ep := q.Get("endpoint_id"); ep != "" {
+		if id, err := strconv.ParseInt(ep, 10, 64); err == nil {
+			f.EndpointID = &id
+		}
+	}
+	f.Offset, _ = strconv.Atoi(q.Get("offset"))
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	if f.Limit == 0 {
+		f.Limit = 50
+	}
+	keys, total, err := a.Store.ListKeys(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if keys == nil {
+		keys = []store.APIKey{}
+	}
+	writeJSON(w, 200, map[string]any{
+		"items":  keys,
+		"total":  total,
+		"offset": f.Offset,
+		"limit":  f.Limit,
+	})
+}
+
+type importReq struct {
+	Keys       string   `json:"keys"`
+	Label      string   `json:"label"`
+	Lines      []string `json:"lines"`
+	EndpointID int64    `json:"endpoint_id"`
+	Priority   *int     `json:"priority"`
+}
+
+func (a *API) importKeys(w http.ResponseWriter, r *http.Request) {
+	var req importReq
+	ct := r.Header.Get("Content-Type")
+	if strings.Contains(ct, "application/json") {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req); err != nil {
+			writeErr(w, 400, "invalid json: "+err.Error())
+			return
+		}
+	} else {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+		req.Keys = string(b)
+	}
+	var lines []string
+	if len(req.Lines) > 0 {
+		lines = req.Lines
+	} else {
+		lines = splitLines(req.Keys)
+	}
+	prio := 100
+	if req.Priority != nil {
+		prio = *req.Priority
+	}
+	res, err := a.Store.ImportKeys(r.Context(), store.ImportOpts{
+		Keys:       lines,
+		Label:      req.Label,
+		EndpointID: req.EndpointID,
+		Priority:   prio,
+	})
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (a *API) exportKeys(w http.ResponseWriter, r *http.Request) {
+	onlyEnabled := r.URL.Query().Get("enabled") == "1" || r.URL.Query().Get("enabled") == "true"
+	keys, err := a.Store.ExportKeys(r.Context(), onlyEnabled)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	format := r.URL.Query().Get("format")
+	if format == "json" {
+		writeJSON(w, 200, map[string]any{"keys": keys, "count": len(keys)})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=apikeys.txt")
+	w.WriteHeader(200)
+	_, _ = w.Write([]byte(strings.Join(keys, "\n")))
+	if len(keys) > 0 {
+		_, _ = w.Write([]byte("\n"))
+	}
+}
+
+type batchReq struct {
+	Action string  `json:"action"`
+	IDs    []int64 `json:"ids"`
+	Status string  `json:"status"`
+}
+
+func (a *API) batchKeys(w http.ResponseWriter, r *http.Request) {
+	var req batchReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	var n int64
+	var err error
+	switch req.Action {
+	case "enable":
+		n, err = a.Store.SetEnabled(r.Context(), req.IDs, true)
+	case "disable":
+		n, err = a.Store.SetEnabled(r.Context(), req.IDs, false)
+	case "delete":
+		n, err = a.Store.DeleteKeys(r.Context(), req.IDs)
+	case "enable_status":
+		n, err = a.Store.SetEnabledByFilter(r.Context(), req.Status, true)
+	case "disable_status":
+		n, err = a.Store.SetEnabledByFilter(r.Context(), req.Status, false)
+	case "delete_status":
+		n, err = a.Store.DeleteByStatus(r.Context(), req.Status)
+	default:
+		writeErr(w, 400, "unknown action")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, store.BatchResult{Affected: n})
+}
+
+type patchReq struct {
+	Label      *string `json:"label"`
+	Enabled    *bool   `json:"enabled"`
+	Priority   *int    `json:"priority"`
+	EndpointID *int64  `json:"endpoint_id"`
+}
+
+func (a *API) patchKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	var req patchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	if err := a.Store.UpdateKey(r.Context(), id, req.Label, req.Enabled, req.Priority, req.EndpointID); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	k, err := a.Store.GetKey(r.Context(), id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if k == nil {
+		writeErr(w, 404, "not found")
+		return
+	}
+	writeJSON(w, 200, k.Public())
+}
+
+func (a *API) deleteKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	n, err := a.Store.DeleteKeys(r.Context(), []int64{id})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, store.BatchResult{Affected: n})
+}
+
+type probeReq struct {
+	IDs []int64 `json:"ids"`
+	All bool    `json:"all"`
+}
+
+func (a *API) probe(w http.ResponseWriter, r *http.Request) {
+	var req probeReq
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	var (
+		res *probe.RunResult
+		err error
+	)
+	if len(req.IDs) > 0 {
+		res, err = a.Probe.RunIDs(r.Context(), req.IDs)
+	} else {
+		res, err = a.Probe.RunAll(r.Context())
+	}
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"probe_enabled":      a.Probe.Enabled(),
+		"probe_auto_disable": a.Pool.AutoDisable(),
+		"probe_interval":     a.Probe.Interval().String(),
+		"probe_concurrency":  a.Config.ProbeConcurrency,
+		"probe_running":      a.Probe.Running(),
+	})
+}
+
+type settingsReq struct {
+	ProbeEnabled     *bool   `json:"probe_enabled"`
+	ProbeAutoDisable *bool   `json:"probe_auto_disable"`
+	ProbeInterval    *string `json:"probe_interval"`
+}
+
+func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
+	var req settingsReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	if req.ProbeEnabled != nil {
+		a.Probe.SetEnabled(*req.ProbeEnabled)
+		_ = a.Store.SetMeta(r.Context(), "probe_enabled", strconv.FormatBool(*req.ProbeEnabled))
+	}
+	if req.ProbeAutoDisable != nil {
+		a.Pool.SetAutoDisable(*req.ProbeAutoDisable)
+		_ = a.Store.SetMeta(r.Context(), "probe_auto_disable", strconv.FormatBool(*req.ProbeAutoDisable))
+	}
+	if req.ProbeInterval != nil {
+		d, err := time.ParseDuration(strings.TrimSpace(*req.ProbeInterval))
+		if err != nil {
+			writeErr(w, 400, "invalid probe_interval, use Go duration like 5m, 30m, 1h")
+			return
+		}
+		if d < time.Minute {
+			writeErr(w, 400, "probe_interval minimum is 1m")
+			return
+		}
+		if d > 24*time.Hour {
+			writeErr(w, 400, "probe_interval maximum is 24h")
+			return
+		}
+		a.Probe.SetInterval(d)
+		_ = a.Store.SetMeta(r.Context(), "probe_interval", d.String())
+	}
+	a.getSettings(w, r)
+}
+
+/* ── Endpoints ── */
+
+func (a *API) listEndpoints(w http.ResponseWriter, r *http.Request) {
+	eps, err := a.Store.ListEndpoints(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if eps == nil {
+		eps = []store.Endpoint{}
+	}
+	writeJSON(w, 200, map[string]any{"items": eps})
+}
+
+type endpointCreateReq struct {
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
+}
+
+func (a *API) createEndpoint(w http.ResponseWriter, r *http.Request) {
+	var req endpointCreateReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	ep, err := a.Store.CreateEndpoint(r.Context(), req.Name, req.BaseURL)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, ep)
+}
+
+type endpointPatchReq struct {
+	Name    *string `json:"name"`
+	Enabled *bool   `json:"enabled"`
+}
+
+func (a *API) patchEndpoint(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	var req endpointPatchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	if err := a.Store.UpdateEndpoint(r.Context(), id, req.Name, req.Enabled); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ep, err := a.Store.GetEndpoint(r.Context(), id)
+	if err != nil || ep == nil {
+		writeErr(w, 404, "not found")
+		return
+	}
+	writeJSON(w, 200, ep)
+}
+
+func (a *API) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	if err := a.Store.DeleteEndpoint(r.Context(), id); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+/* ── Logs ── */
+
+func (a *API) listRequestLogs(w http.ResponseWriter, r *http.Request) {
+	f := parseLogFilter(r)
+	items, total, err := a.Store.ListRequestLogs(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.RequestLog{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total, "offset": f.Offset, "limit": f.Limit})
+}
+
+func (a *API) listScheduleLogs(w http.ResponseWriter, r *http.Request) {
+	f := parseLogFilter(r)
+	items, total, err := a.Store.ListScheduleLogs(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.ScheduleLog{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total, "offset": f.Offset, "limit": f.Limit})
+}
+
+func parseLogFilter(r *http.Request) store.LogFilter {
+	q := r.URL.Query()
+	f := store.LogFilter{RequestID: q.Get("request_id")}
+	if kid := q.Get("key_id"); kid != "" {
+		if id, err := strconv.ParseInt(kid, 10, 64); err == nil {
+			f.KeyID = &id
+		}
+	}
+	if s := q.Get("success"); s == "true" || s == "1" {
+		v := true
+		f.Success = &v
+	} else if s == "false" || s == "0" {
+		v := false
+		f.Success = &v
+	}
+	f.Offset, _ = strconv.Atoi(q.Get("offset"))
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	if f.Limit == 0 {
+		f.Limit = 50
+	}
+	return f
+}
+
+func splitLines(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, ",", "\n")
+	s = strings.ReplaceAll(s, ";", "\n")
+	raw := strings.Split(s, "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg})
+}

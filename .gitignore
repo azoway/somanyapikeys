@@ -1,0 +1,11 @@
+/data/
+*.db
+*.db-*
+/bin/
+/dist/
+.env
+.env.local
+.DS_Store
+*.exe
+/server
+/somanyapikeys

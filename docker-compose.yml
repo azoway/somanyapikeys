@@ -1,0 +1,20 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      LISTEN: ":8080"
+      UPSTREAM: "https://integrate.api.nvidia.com/v1"
+      GATEWAY_TOKEN: "${GATEWAY_TOKEN:-change-me-gateway}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-change-me-admin}"
+      DB_PATH: "/app/data/gateway.db"
+      PROBE_ENABLED: "${PROBE_ENABLED:-false}"
+      PROBE_AUTO_DISABLE: "${PROBE_AUTO_DISABLE:-false}"
+      PROBE_INTERVAL: "${PROBE_INTERVAL:-30m}"
+    volumes:
+      - gateway-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  gateway-data:

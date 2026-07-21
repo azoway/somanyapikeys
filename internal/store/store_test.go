@@ -1,0 +1,132 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestImportListPick(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	eps, err := st.ListEndpoints(ctx)
+	if err != nil || len(eps) == 0 {
+		t.Fatalf("seed endpoint: %v len=%d", err, len(eps))
+	}
+	defID := eps[0].ID
+
+	res, err := st.ImportKeys(ctx, ImportOpts{
+		Keys: []string{
+			"nvapi-key-aaaaaaaa",
+			"nvapi-key-aaaaaaaa",
+			"short",
+			"nvapi-key-bbbbbbbb",
+			"",
+		},
+		Label:      "batch1",
+		EndpointID: defID,
+		Priority:   50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Inserted != 2 {
+		t.Fatalf("inserted=%d want 2", res.Inserted)
+	}
+	if res.Skipped < 1 {
+		t.Fatalf("expected skip")
+	}
+
+	keys, total, err := st.ListKeys(ctx, KeyFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(keys) != 2 {
+		t.Fatalf("total=%d len=%d", total, len(keys))
+	}
+	if keys[0].Key != "" {
+		t.Fatal("list must not expose full key")
+	}
+	if keys[0].Priority != 50 && keys[1].Priority != 50 {
+		t.Fatalf("priority not set")
+	}
+	if keys[0].EndpointID != defID {
+		t.Fatalf("endpoint_id=%d want %d", keys[0].EndpointID, defID)
+	}
+
+	// higher priority first
+	_, _ = st.ImportKeys(ctx, ImportOpts{
+		Keys:       []string{"nvapi-key-cccccccc"},
+		EndpointID: defID,
+		Priority:   200,
+	})
+	cands, err := st.PickCandidates(ctx, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) < 2 {
+		t.Fatalf("cands=%d", len(cands))
+	}
+	if cands[0].Priority < cands[1].Priority {
+		t.Fatalf("expected priority desc, got %d then %d", cands[0].Priority, cands[1].Priority)
+	}
+
+	until := time.Now().UTC().Add(time.Hour)
+	if err := st.ApplyOutcome(ctx, cands[0].ID, KeyOutcome{
+		Status:        StatusInvalid,
+		LastError:     "bad",
+		CooldownUntil: &until,
+		Success:       false,
+		Disable:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stt, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stt.Total != 3 {
+		t.Fatalf("stats total=%d", stt.Total)
+	}
+
+	// logs
+	if err := st.InsertRequestLog(ctx, RequestLog{
+		RequestID: "abc", Method: "POST", Path: "/v1/chat/completions",
+		StatusCode: 200, Success: true, Attempts: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertScheduleLog(ctx, ScheduleLog{
+		RequestID: "abc", Attempt: 1, KeyID: 1, Action: "success", Priority: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rlogs, n, err := st.ListRequestLogs(ctx, LogFilter{Limit: 10})
+	if err != nil || n != 1 || len(rlogs) != 1 {
+		t.Fatalf("req logs n=%d err=%v", n, err)
+	}
+	slogs, sn, err := st.ListScheduleLogs(ctx, LogFilter{RequestID: "abc"})
+	if err != nil || sn != 1 || len(slogs) != 1 {
+		t.Fatalf("sched logs n=%d err=%v", sn, err)
+	}
+
+	// custom endpoint
+	ep, err := st.CreateEndpoint(ctx, "Custom", "https://api.example.com/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.IsSystem {
+		t.Fatal("custom should not be system")
+	}
+	if err := st.DeleteEndpoint(ctx, defID); err == nil {
+		t.Fatal("should not delete system endpoint")
+	}
+}

@@ -1,0 +1,144 @@
+package store
+
+import "time"
+
+// Key status values.
+const (
+	StatusUnknown     = "unknown"
+	StatusValid       = "valid"
+	StatusInvalid     = "invalid"
+	StatusRateLimited = "rate_limited"
+	StatusExhausted   = "exhausted"
+	StatusError       = "error"
+)
+
+// Default NVIDIA endpoint base (OpenAI-compatible).
+const DefaultNVIDIABase = "https://integrate.api.nvidia.com/v1"
+
+type Endpoint struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	BaseURL   string    `json:"base_url"`
+	IsSystem  bool      `json:"is_system"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type APIKey struct {
+	ID            int64      `json:"id"`
+	Key           string     `json:"key,omitempty"`
+	KeyPrefix     string     `json:"key_prefix"`
+	Label         string     `json:"label"`
+	EndpointID    int64      `json:"endpoint_id"`
+	EndpointName  string     `json:"endpoint_name,omitempty"`
+	EndpointURL   string     `json:"endpoint_url,omitempty"`
+	Priority      int        `json:"priority"`
+	Enabled       bool       `json:"enabled"`
+	Status        string     `json:"status"`
+	SuccessCount  int64      `json:"success_count"`
+	FailCount     int64      `json:"fail_count"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	LastProbedAt  *time.Time `json:"last_probed_at,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// Public strips the full secret for list responses.
+func (k APIKey) Public() APIKey {
+	k.Key = ""
+	return k
+}
+
+type KeyFilter struct {
+	Status     string
+	Enabled    *bool
+	EndpointID *int64
+	Query      string
+	Offset     int
+	Limit      int
+}
+
+type Stats struct {
+	Total            int64            `json:"total"`
+	Enabled          int64            `json:"enabled"`
+	Disabled         int64            `json:"disabled"`
+	Available        int64            `json:"available"`
+	InCooldown       int64            `json:"in_cooldown"`
+	ByStatus         map[string]int64 `json:"by_status"`
+	SuccessTotal     int64            `json:"success_total"`
+	FailTotal        int64            `json:"fail_total"`
+	Endpoints        int64            `json:"endpoints"`
+	ProbeEnabled     bool             `json:"probe_enabled"`
+	ProbeAutoDisable bool             `json:"probe_auto_disable"`
+	LastProbeAt      *time.Time       `json:"last_probe_at,omitempty"`
+}
+
+type ImportOpts struct {
+	Keys       []string
+	Label      string
+	EndpointID int64
+	Priority   int
+}
+
+type ImportResult struct {
+	Inserted   int      `json:"inserted"`
+	Skipped    int      `json:"skipped"`
+	Invalid    int      `json:"invalid"`
+	EndpointID int64    `json:"endpoint_id"`
+	Priority   int      `json:"priority"`
+	Errors     []string `json:"errors,omitempty"`
+}
+
+type BatchResult struct {
+	Affected int64 `json:"affected"`
+}
+
+// RequestLog is one client-facing proxy request (may include multiple schedule attempts).
+type RequestLog struct {
+	ID             int64     `json:"id"`
+	RequestID      string    `json:"request_id"`
+	Method         string    `json:"method"`
+	Path           string    `json:"path"`
+	Model          string    `json:"model,omitempty"`
+	Stream         bool      `json:"stream"`
+	StatusCode     int       `json:"status_code"`
+	LatencyMs      int64     `json:"latency_ms"`
+	KeyID          *int64    `json:"key_id,omitempty"`
+	KeyPrefix      string    `json:"key_prefix,omitempty"`
+	EndpointID     *int64    `json:"endpoint_id,omitempty"`
+	EndpointURL    string    `json:"endpoint_url,omitempty"`
+	Attempts       int       `json:"attempts"`
+	Success        bool      `json:"success"`
+	ErrorMessage   string    `json:"error_message,omitempty"`
+	ClientIP       string    `json:"client_ip,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ScheduleLog is one key-selection / upstream attempt within a request.
+type ScheduleLog struct {
+	ID           int64     `json:"id"`
+	RequestID    string    `json:"request_id"`
+	Attempt      int       `json:"attempt"`
+	KeyID        int64     `json:"key_id"`
+	KeyPrefix    string    `json:"key_prefix"`
+	EndpointID   int64     `json:"endpoint_id"`
+	EndpointURL  string    `json:"endpoint_url"`
+	Priority     int       `json:"priority"`
+	Action       string    `json:"action"` // selected, success, fail_switch, fail_final
+	StatusCode   int       `json:"status_code,omitempty"`
+	Classify     string    `json:"classify,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	LatencyMs    int64     `json:"latency_ms,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type LogFilter struct {
+	RequestID string
+	KeyID     *int64
+	Success   *bool
+	Offset    int
+	Limit     int
+}
