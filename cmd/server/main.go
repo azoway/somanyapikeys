@@ -22,9 +22,17 @@ import (
 	"github.com/azaslaq/somanyapikeys/web"
 )
 
+// Set via -ldflags at build / release time.
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
+	log.Info("starting", "version", version, "commit", commit, "date", date)
 
 	cfg, err := config.Load()
 	if err != nil {

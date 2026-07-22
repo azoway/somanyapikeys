@@ -27,6 +27,7 @@ OpenAI 兼容 API **中转 / Key 池网关**：多上游端点、优先级调度
 - [模型映射](#模型映射)
 - [安全说明](#安全说明)
 - [开发](#开发)
+- [发布与二进制](#发布与二进制)
 - [License](#license)
 
 ---
@@ -412,6 +413,33 @@ internal/probe/      Key 探测
 internal/store/      SQLite、bootstrap、加密、访问密钥
 web/                 嵌入式管理台静态资源
 ```
+
+---
+
+## 发布与二进制
+
+推送符合 `v*` 的 tag 后，GitHub Actions 会自动交叉编译常用平台并创建 [Release](https://github.com/azoway/somanyapikeys/releases)：
+
+| 平台 | 产物 |
+|------|------|
+| Linux amd64 / arm64 | `.tar.gz` |
+| macOS amd64 / arm64 | `.tar.gz` |
+| Windows amd64 / arm64 | `.zip` |
+
+同时附带 `checksums.txt`（SHA-256）。
+
+```bash
+# 打 tag 并推送（触发 .github/workflows/release.yml）
+git tag v0.1.0
+git push origin v0.1.0
+
+# 本地同样产物（写入 dist/）
+make release-local
+# 或指定版本号
+make release-local VERSION=v0.1.0
+```
+
+二进制为 `CGO_ENABLED=0` 静态构建（`modernc.org/sqlite`），无需系统 SQLite。启动时日志会打印 `version` / `commit` / `date`。
 
 ---
 
