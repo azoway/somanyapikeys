@@ -48,6 +48,10 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /admin/api/access-keys/{id}", a.patchAccessKey)
 	mux.HandleFunc("DELETE /admin/api/access-keys/{id}", a.deleteAccessKey)
 
+	// Admin login token (console) — reveal / rotate
+	mux.HandleFunc("GET /admin/api/admin-token", a.getAdminToken)
+	mux.HandleFunc("POST /admin/api/admin-token/rotate", a.rotateAdminToken)
+
 	mux.HandleFunc("GET /admin/api/endpoints", a.listEndpoints)
 	mux.HandleFunc("POST /admin/api/endpoints", a.createEndpoint)
 	mux.HandleFunc("PATCH /admin/api/endpoints/{id}", a.patchEndpoint)
@@ -209,6 +213,44 @@ func (a *API) deleteAccessKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// getAdminToken reveals the current admin login secret (audit logged).
+func (a *API) getAdminToken(w http.ResponseWriter, r *http.Request) {
+	tok := a.Config.GetAdminToken()
+	if tok == "" {
+		// fallback to store
+		plain, err := store.AdminTokenFromStore(r.Context(), a.Store)
+		if err != nil || plain == "" {
+			writeErr(w, 404, "admin token not found")
+			return
+		}
+		tok = plain
+	}
+	_ = a.Store.InsertAdminAudit(r.Context(), "admin_token_reveal", "admin_token", 0, "prefix="+store.KeyPrefix(tok))
+	writeJSON(w, 200, map[string]any{
+		"key":        tok,
+		"key_prefix": store.KeyPrefix(tok),
+		"source":     "runtime",
+	})
+}
+
+// rotateAdminToken generates a new admin token, persists it, and updates live config.
+// The response includes the new full secret once; old sessions become invalid.
+func (a *API) rotateAdminToken(w http.ResponseWriter, r *http.Request) {
+	newTok, err := a.Store.RotateAdminToken(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	a.Config.SetAdminToken(newTok)
+	_ = a.Store.InsertAdminAudit(r.Context(), "admin_token_rotate", "admin_token", 0, "prefix="+store.KeyPrefix(newTok))
+	writeJSON(w, 200, map[string]any{
+		"ok":         true,
+		"key":        newTok,
+		"key_prefix": store.KeyPrefix(newTok),
+		"message":    "admin token rotated; update browser login and credentials file",
+	})
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {

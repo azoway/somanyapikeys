@@ -214,3 +214,28 @@ func AdminTokenFromStore(ctx context.Context, st *Store) (string, error) {
 	}
 	return OpenKey(stored)
 }
+
+// SetAdminTokenPlain seals and stores a new admin token in meta.
+func (s *Store) SetAdminTokenPlain(ctx context.Context, plain string) error {
+	plain = strings.TrimSpace(plain)
+	if len(plain) < 16 {
+		return fmt.Errorf("admin token too short")
+	}
+	sealed, err := SealKey(plain)
+	if err != nil {
+		return err
+	}
+	return s.SetMeta(ctx, MetaAdminToken, sealed)
+}
+
+// RotateAdminToken generates a new admin token, stores it, and returns the plaintext once.
+func (s *Store) RotateAdminToken(ctx context.Context) (string, error) {
+	tok, err := GenerateAdminToken()
+	if err != nil {
+		return "", err
+	}
+	if err := s.SetAdminTokenPlain(ctx, tok); err != nil {
+		return "", err
+	}
+	return tok, nil
+}

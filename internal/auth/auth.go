@@ -114,14 +114,33 @@ func unauthorized(w http.ResponseWriter) {
 	})
 }
 
-// AdminAuth accepts Authorization Bearer or X-Admin-Token header.
-func RequireAdmin(expected string, next http.Handler) http.Handler {
+// AdminTokenFunc returns the current admin token (may change after rotate).
+type AdminTokenFunc func() string
+
+// RequireAdmin accepts Authorization Bearer or X-Admin-Token header.
+// token may be a static string or AdminTokenFunc for runtime rotation.
+func RequireAdmin(token any, next http.Handler) http.Handler {
+	get := func() string {
+		switch t := token.(type) {
+		case string:
+			return t
+		case AdminTokenFunc:
+			if t != nil {
+				return t()
+			}
+		case func() string:
+			if t != nil {
+				return t()
+			}
+		}
+		return ""
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := BearerToken(r)
 		if tok == "" {
 			tok = r.Header.Get("X-Admin-Token")
 		}
-		if !equal(tok, expected) {
+		if !Equal(tok, get()) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": "unauthorized",
 			})

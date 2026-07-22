@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,8 +19,10 @@ type Config struct {
 	Listen       string
 	Upstream     string
 	GatewayToken string // optional; if set, seeds first access key / legacy /v1 fallback
-	AdminToken   string // may be filled by bootstrap from DB / first-run generation
-	DBPath       string
+	// adminToken is the live admin secret; use GetAdminToken / SetAdminToken for runtime rotate.
+	adminMu    sync.RWMutex
+	AdminToken string // may be filled by bootstrap from DB / first-run generation
+	DBPath     string
 
 	RetryMaxKeySwitches int
 	RateLimitCooldown   time.Duration
@@ -125,6 +128,26 @@ func Load() (*Config, error) {
 		cfg.LogCleanupInterval = time.Minute
 	}
 	return cfg, nil
+}
+
+// GetAdminToken returns the current admin secret (safe for concurrent auth).
+func (c *Config) GetAdminToken() string {
+	if c == nil {
+		return ""
+	}
+	c.adminMu.RLock()
+	defer c.adminMu.RUnlock()
+	return c.AdminToken
+}
+
+// SetAdminToken updates the live admin secret used by middleware.
+func (c *Config) SetAdminToken(tok string) {
+	if c == nil {
+		return
+	}
+	c.adminMu.Lock()
+	c.AdminToken = tok
+	c.adminMu.Unlock()
 }
 
 func isInsecureToken(tok string) bool {

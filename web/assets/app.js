@@ -168,6 +168,9 @@ const state = {
   modelsQuery: "",
   lastCreatedAccessKey: null, // full secret after create
   revealedAccessKey: null, // { id, key } when admin reveals a key
+  keysTab: "access", // access | admin
+  revealedAdminToken: null, // full admin secret when revealed
+  rotatedAdminToken: null, // banner after rotate
   // single-key interactive test dialog
   keyTest: null, // { keyId, keyPrefix, endpointId, endpointName, model, message, maxTokens, running, result }
 };
@@ -478,20 +481,19 @@ function bindShell() {
 
 function pageDashboard() {
   const s = state.stats || {};
-  const by = s.by_status || {};
   const cards = [
-    { label: "Key 总数", value: s.total, hint: "上游池记录", accent: "var(--info)" },
-    { label: "可用", value: s.available, hint: "启用且未冷却", accent: "var(--accent)" },
-    { label: "启用中", value: s.enabled, hint: `禁用 ${fmtNum(s.disabled)}`, accent: "var(--info)" },
-    { label: "端点", value: s.endpoints, hint: "OpenAI 兼容上游", accent: "var(--purple)" },
-    { label: "成功调用", value: s.success_total, hint: "累计 success", accent: "var(--accent)" },
-    { label: "访问密钥", value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "客户端调 /v1", accent: "var(--purple)" },
+    { label: lang === "en" ? "Pool keys" : "池 Key", value: s.total, hint: lang === "en" ? "Upstream records" : "上游池记录", accent: "var(--info)" },
+    { label: lang === "en" ? "Available" : "可用", value: s.available, hint: lang === "en" ? "Enabled · not cooling" : "启用且未冷却", accent: "var(--accent)" },
+    { label: lang === "en" ? "Enabled" : "启用中", value: s.enabled, hint: `${lang === "en" ? "Disabled" : "禁用"} ${fmtNum(s.disabled)}`, accent: "var(--info)" },
+    { label: lang === "en" ? "Endpoints" : "端点", value: s.endpoints, hint: "OpenAI compatible", accent: "var(--purple)" },
+    { label: lang === "en" ? "Success" : "成功调用", value: s.success_total, hint: "success_count Σ", accent: "var(--accent)" },
+    { label: lang === "en" ? "Client keys" : "访问密钥", value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "/v1 api_key", accent: "var(--purple)" },
   ];
   const tokenCards = [
     {
-      label: lang === "en" ? "Total (retained logs)" : "总计（保留日志）",
+      label: lang === "en" ? "Total" : "总计",
       value: s.total_tokens,
-      hint: lang === "en" ? "Shrinks when logs are cleaned" : "日志清理后会变小",
+      hint: lang === "en" ? "Retained logs" : "保留日志内",
       accent: "var(--accent)",
     },
     {
@@ -509,13 +511,13 @@ function pageDashboard() {
     {
       label: "Prompt",
       value: s.prompt_tokens,
-      hint: lang === "en" ? "Input (all retained)" : "输入（全部保留）",
+      hint: lang === "en" ? "Input" : "输入",
       accent: "var(--info)",
     },
     {
       label: "Completion",
       value: s.completion_tokens,
-      hint: lang === "en" ? "Output (all retained)" : "输出（全部保留）",
+      hint: lang === "en" ? "Output" : "输出",
       accent: "var(--purple)",
     },
   ];
@@ -530,32 +532,23 @@ function pageDashboard() {
     </tr>`
     )
     .join("");
-  const statusOrder = ["valid", "unknown", "rate_limited", "exhausted", "invalid", "error"];
   return `
-    <div class="stats-grid">
-      ${cards
-        .map(
-          (c) => `
-        <div class="stat-card" style="--card-accent:${c.accent}">
-          <div class="stat-label">${c.label}</div>
-          <div class="stat-value">${fmtNum(c.value)}</div>
-          <div class="stat-hint">${c.hint}</div>
-        </div>`
-        )
-        .join("")}
-    </div>
-    <div class="panel" style="margin-bottom:16px">
-      <div class="panel-head">
-        <div>
-          <div class="panel-title">${lang === "en" ? "Token usage" : "Tokens 使用统计"}</div>
-          <div class="panel-sub">${lang === "en"
-            ? "Only requests with parsed upstream usage. Streaming: gateway injects stream_options.include_usage by default (STREAM_INCLUDE_USAGE)."
-            : "仅统计解析到上游 usage 的请求。流式默认注入 stream_options.include_usage（STREAM_INCLUDE_USAGE）。合计随日志保留窗口变化。"}</div>
+    <div class="dash-layout">
+      <section class="dash-section">
+        <div class="dash-section-head">
+          <div>
+            <div class="dash-section-title">${lang === "en" ? "Overview" : "概览"}</div>
+            <div class="dash-section-sub">${lang === "en"
+              ? `Last probe ${fmtTime(s.last_probe_at)} · auto-disable ${s.probe_auto_disable ? "on" : "off"}`
+              : `最近探测 ${fmtTime(s.last_probe_at)} · 自动禁用失效 ${s.probe_auto_disable ? "开" : "关"}`}</div>
+          </div>
+          <div class="toolbar">
+            <button class="btn btn-secondary btn-sm" id="dash-probe">${icon("play")} ${lang === "en" ? "Probe all" : "立即全量探测"}</button>
+            <button class="btn btn-secondary btn-sm" id="dash-import-go">${icon("import")} ${lang === "en" ? "Import" : "导入 Key"}</button>
+          </div>
         </div>
-      </div>
-      <div class="panel-body">
-        <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:0 0 14px">
-          ${tokenCards
+        <div class="stats-grid stats-grid-5">
+          ${cards
             .map(
               (c) => `
             <div class="stat-card" style="--card-accent:${c.accent}">
@@ -566,44 +559,47 @@ function pageDashboard() {
             )
             .join("")}
         </div>
-        ${
-          topModels.length
-            ? `<div class="table-wrap" style="max-height:220px;min-height:0">
-          <table class="keys">
-            <thead><tr>
-              <th>Model</th><th>Tokens</th><th>P / C</th><th>${lang === "en" ? "Reqs" : "请求数"}</th>
-            </tr></thead>
-            <tbody>${topRows}</tbody>
-          </table>
-        </div>`
-            : `<p class="muted" style="font-size:12px;margin:0">${lang === "en" ? "No usage samples yet." : "暂无 usage 样本（成功调用后出现）。"}</p>`
-        }
-      </div>
-    </div>
-    ${accessKeysPanel()}
-    <div class="panel">
-      <div class="panel-head">
-        <div>
-          <div class="panel-title">状态分布</div>
-          <div class="panel-sub">最近探测 ${fmtTime(s.last_probe_at)} · 自动禁用失效 ${s.probe_auto_disable ? "开" : "关"}</div>
-        </div>
-        <div class="toolbar">
-          <button class="btn btn-secondary btn-sm" id="dash-probe">${icon("play")} 立即全量探测</button>
-          <button class="btn btn-secondary btn-sm" id="dash-import-go">${icon("import")} 导入 Key</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
-          ${statusOrder
-            .map((st) => {
-              const n = by[st] || 0;
-              return `<div class="stat-card" style="--card-accent:currentColor">
-                <div class="stat-label">${badge(st)}</div>
-                <div class="stat-value" style="font-size:22px;margin-top:8px">${fmtNum(n)}</div>
-              </div>`;
-            })
-            .join("")}
-        </div>
+      </section>
+
+      <div class="dash-split">
+        <section class="panel dash-panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">${lang === "en" ? "Token usage" : "Tokens"}</div>
+              <div class="panel-sub">${lang === "en"
+                ? "Parsed upstream usage only · stream injects include_usage by default"
+                : "仅解析到 usage 的请求 · 流式默认注入 include_usage"}</div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin:0 0 12px">
+              ${tokenCards
+                .map(
+                  (c) => `
+                <div class="stat-card" style="--card-accent:${c.accent}">
+                  <div class="stat-label">${c.label}</div>
+                  <div class="stat-value" style="font-size:20px">${fmtNum(c.value)}</div>
+                  <div class="stat-hint">${c.hint}</div>
+                </div>`
+                )
+                .join("")}
+            </div>
+            ${
+              topModels.length
+                ? `<div class="table-wrap" style="max-height:200px;min-height:0">
+              <table class="keys">
+                <thead><tr>
+                  <th>Model</th><th>Tokens</th><th>P / C</th><th>${lang === "en" ? "Reqs" : "请求"}</th>
+                </tr></thead>
+                <tbody>${topRows}</tbody>
+              </table>
+            </div>`
+                : `<p class="muted" style="font-size:12px;margin:0">${lang === "en" ? "No usage samples yet." : "暂无 usage 样本。"}</p>`
+            }
+          </div>
+        </section>
+
+        ${keysPanel()}
       </div>
     </div>`;
 }
@@ -1336,29 +1332,50 @@ function pageLogs() {
     ${tab === "schedule" ? pageSchedLogsBody() : pageReqLogsBody()}`;
 }
 
-function accessKeysPanel() {
+function keysPanel() {
+  const tab = state.keysTab === "admin" ? "admin" : "access";
+  return `
+    <section class="panel dash-panel dash-keys">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">${lang === "en" ? "Keys" : "密钥"}</div>
+          <div class="panel-sub">${lang === "en"
+            ? "Client access keys (/v1) and admin login token. Upstream provider keys stay under Key list."
+            : "管理「访问密钥」（客户端 /v1）与「管理密钥」（登录控制台）。上游厂商 Key 仍在 Key 列表。"}</div>
+        </div>
+      </div>
+      <div class="panel-body" style="padding-bottom:8px">
+        <div class="seg" id="keys-tab">
+          <button type="button" data-keys-tab="access" class="${tab === "access" ? "active" : ""}">${lang === "en" ? "Access keys" : "访问密钥"} · ${fmtNum(state.accessTotal)}</button>
+          <button type="button" data-keys-tab="admin" class="${tab === "admin" ? "active" : ""}">${lang === "en" ? "Admin token" : "管理密钥"}</button>
+        </div>
+      </div>
+      ${tab === "admin" ? adminTokenPanelBody() : accessKeysPanelBody()}
+    </section>`;
+}
+
+function accessKeysPanelBody() {
   const revealed = state.revealedAccessKey;
   const rows = (state.accessKeys || [])
     .map((k) => {
       const isOpen = revealed && revealed.id === k.id && revealed.key;
       const secretCell = isOpen
-        ? `<div class="mono" style="word-break:break-all;font-size:12px;max-width:280px">${escapeHtml(revealed.key)}</div>`
+        ? `<div class="mono" style="word-break:break-all;font-size:12px;max-width:260px">${escapeHtml(revealed.key)}</div>`
         : `<span class="mono">${escapeHtml(k.key_prefix)}…</span>`;
       const rpm = k.rate_limit_per_min ?? 0;
       return `<tr>
       <td class="mono">#${k.id}</td>
       <td>${secretCell}</td>
       <td>${escapeHtml(k.label || "—")}</td>
-      <td class="mono" title="${lang === "en" ? "Requests per minute (0=unlimited)" : "每分钟请求上限（0=不限）"}">
-        <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:72px" />
+      <td class="mono" title="${lang === "en" ? "RPM · 0=unlimited" : "每分钟上限 · 0=不限"}">
+        <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:68px" />
       </td>
       <td><button class="toggle ${k.enabled ? "on" : ""}" data-ak-toggle="${k.id}" title="enable/disable"></button></td>
       <td class="mono muted">${fmtTime(k.last_used_at)}</td>
-      <td class="mono muted">${fmtTime(k.created_at)}</td>
       <td>
         <div class="toolbar" style="gap:4px;justify-content:flex-end">
-          <button class="btn btn-ghost btn-sm" data-ak-reveal="${k.id}" title="${lang === "en" ? "Show" : "查看"}">${isOpen ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
-          <button class="btn btn-secondary btn-sm" data-ak-copy="${k.id}" title="${lang === "en" ? "Copy full key" : "复制完整密钥"}">${lang === "en" ? "Copy" : "复制"}</button>
+          <button class="btn btn-ghost btn-sm" data-ak-reveal="${k.id}">${isOpen ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
+          <button class="btn btn-secondary btn-sm" data-ak-copy="${k.id}">${lang === "en" ? "Copy" : "复制"}</button>
           <button class="icon-btn danger" data-ak-del="${k.id}" title="delete">${icon("trash")}</button>
         </div>
       </td>
@@ -1367,53 +1384,80 @@ function accessKeysPanel() {
     .join("");
   const created = state.lastCreatedAccessKey;
   return `
-    <div class="panel" style="margin-bottom:16px">
-      <div class="panel-head">
-        <div>
-          <div class="panel-title">${lang === "en" ? "Access keys" : "访问密钥"}</div>
-          <div class="panel-sub">${lang === "en"
-            ? "Client credentials for /v1 (OpenAI api_key). Upstream pool keys are under Key list / Import."
-            : "客户端调用 /v1 的凭证（OpenAI api_key）。上游厂商 Key 在「Key列表 / 导入」。"}</div>
+    <div class="panel-body" style="padding-top:0">
+      ${created ? `
+      <div class="key-banner">
+        <div class="setting-title">${lang === "en" ? "New access key" : "新访问密钥"}</div>
+        <div class="mono key-banner-secret">${escapeHtml(created.key)}</div>
+        <div class="toolbar" style="margin-top:10px">
+          <button class="btn btn-primary btn-sm" id="btn-ak-copy">${lang === "en" ? "Copy" : "复制"}</button>
+          <button class="btn btn-ghost btn-sm" id="btn-ak-dismiss">${lang === "en" ? "Dismiss" : "关闭"}</button>
         </div>
+      </div>` : ""}
+      <div class="toolbar" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <input class="input input-sm" id="ak-label" placeholder="${lang === "en" ? "Label" : "备注"}" style="width:120px" />
+        <input class="input input-sm mono" id="ak-custom" placeholder="${lang === "en" ? "Custom secret (optional)" : "自定义（可选）"}" style="min-width:160px;flex:1" />
+        <button class="btn btn-primary btn-sm" id="btn-ak-create">${lang === "en" ? "Create" : "创建"}</button>
       </div>
-      <div class="panel-body">
-        ${created ? `
-        <div class="panel" style="margin-bottom:14px;border-color:var(--accent)">
-          <div class="panel-body">
-            <div class="setting-title">${lang === "en" ? "New key created" : "新密钥已创建"}</div>
-            <div class="mono" style="margin-top:8px;word-break:break-all;font-size:13px;padding:10px;background:var(--bg-0);border-radius:8px">${escapeHtml(created.key)}</div>
-            <div class="toolbar" style="margin-top:10px">
-              <button class="btn btn-primary btn-sm" id="btn-ak-copy">${lang === "en" ? "Copy" : "复制"}</button>
-              <button class="btn btn-ghost btn-sm" id="btn-ak-dismiss">${lang === "en" ? "Dismiss" : "关闭"}</button>
-            </div>
+      <p class="muted" style="font-size:12px;line-height:1.5;margin:0 0 10px">
+        ${lang === "en"
+          ? `<span class="code">Authorization: Bearer &lt;key&gt;</span> → <span class="code">/v1</span>`
+          : `<span class="code">Authorization: Bearer &lt;key&gt;</span> 调用 <span class="code">/v1</span>`}
+      </p>
+    </div>
+    <div class="table-wrap" style="max-height:360px;min-height:0;border-top:1px solid var(--line)">
+      ${
+        !state.accessKeys?.length
+          ? `<div class="empty"><div class="empty-title">${lang === "en" ? "No access keys" : "暂无访问密钥"}</div>
+            <div class="empty-desc">${lang === "en" ? "Created on first run." : "首次启动会自动生成。"}</div></div>`
+          : `<table class="keys">
+        <thead><tr>
+          <th>ID</th><th>${lang === "en" ? "Secret" : "密钥"}</th><th>${lang === "en" ? "Label" : "备注"}</th>
+          <th>RPM</th><th>${lang === "en" ? "On" : "启用"}</th>
+          <th>${lang === "en" ? "Used" : "最近使用"}</th><th></th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`
+      }
+    </div>`;
+}
+
+function adminTokenPanelBody() {
+  const revealed = state.revealedAdminToken;
+  const rotated = state.rotatedAdminToken;
+  const show = revealed || rotated;
+  return `
+    <div class="panel-body" style="padding-top:4px">
+      ${rotated ? `
+      <div class="key-banner" style="border-color:var(--warn)">
+        <div class="setting-title">${lang === "en" ? "Admin token rotated — save now" : "管理密钥已轮换 — 请立即保存"}</div>
+        <div class="mono key-banner-secret">${escapeHtml(rotated)}</div>
+        <div class="toolbar" style="margin-top:10px">
+          <button class="btn btn-primary btn-sm" id="btn-admin-copy-rot">${lang === "en" ? "Copy" : "复制"}</button>
+          <button class="btn btn-ghost btn-sm" id="btn-admin-dismiss-rot">${lang === "en" ? "Dismiss" : "关闭"}</button>
+        </div>
+      </div>` : ""}
+      <div class="setting-row" style="align-items:flex-start">
+        <div style="flex:1;min-width:0">
+          <div class="setting-title">${lang === "en" ? "Admin login token" : "管理密钥"}</div>
+          <div class="setting-desc">${lang === "en"
+            ? "Used to open this console and call /admin/api. Prefix sk-admin-… · Rotating invalidates old sessions."
+            : "用于登录本控制台与调用 /admin/api。前缀 sk-admin-… · 轮换后旧会话立即失效。"}</div>
+          <div class="mono" style="margin-top:12px;padding:12px 14px;background:var(--bg-0);border-radius:8px;border:1px solid var(--line);word-break:break-all;font-size:13px;line-height:1.5">
+            ${show ? escapeHtml(show) : `<span class="muted">${lang === "en" ? "Hidden — click Show" : "已隐藏 — 点击查看"}</span>`}
           </div>
-        </div>` : ""}
-        <div class="toolbar" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
-          <input class="input input-sm" id="ak-label" placeholder="${lang === "en" ? "Label (optional)" : "备注（可选）"}" style="width:160px" />
-          <input class="input input-sm mono" id="ak-custom" placeholder="${lang === "en" ? "Custom secret (optional)" : "自定义密钥（可选，留空自动生成）"}" style="min-width:220px;flex:1" />
-          <button class="btn btn-primary btn-sm" id="btn-ak-create">${lang === "en" ? "Create" : "创建访问密钥"}</button>
         </div>
-        <p class="muted" style="font-size:12px;line-height:1.55;margin-bottom:12px">
-          ${lang === "en"
-            ? `Use <span class="code">Authorization: Bearer &lt;key&gt;</span> on <span class="code">/v1</span> · ${fmtNum(state.accessTotal)} keys · Show / Copy any time`
-            : `用法：<span class="code">Authorization: Bearer &lt;访问密钥&gt;</span> 请求 <span class="code">/v1</span> · 共 ${fmtNum(state.accessTotal)} 条 · 可随时查看 / 一键复制`}
-        </p>
       </div>
-      <div class="table-wrap" style="max-height:320px;min-height:0">
-        ${
-          !state.accessKeys?.length
-            ? `<div class="empty"><div class="empty-title">${lang === "en" ? "No access keys" : "暂无访问密钥"}</div>
-              <div class="empty-desc">${lang === "en" ? "First run creates one automatically." : "首次启动会自动生成一条。"}</div></div>`
-            : `<table class="keys">
-          <thead><tr>
-            <th>ID</th><th>${lang === "en" ? "Secret" : "密钥"}</th><th>${lang === "en" ? "Label" : "备注"}</th>
-            <th>RPM</th><th>${lang === "en" ? "Enabled" : "启用"}</th>
-            <th>${lang === "en" ? "Last used" : "最近使用"}</th><th>${lang === "en" ? "Created" : "创建时间"}</th><th></th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>`
-        }
+      <div class="toolbar" style="margin-top:14px;flex-wrap:wrap;gap:8px">
+        <button class="btn btn-secondary btn-sm" id="btn-admin-reveal">${show && !rotated ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
+        <button class="btn btn-primary btn-sm" id="btn-admin-copy">${lang === "en" ? "Copy" : "复制"}</button>
+        <button class="btn btn-ghost btn-sm" id="btn-admin-rotate" style="color:var(--warn)">${lang === "en" ? "Rotate" : "轮换"}</button>
       </div>
+      <p class="muted" style="font-size:12px;line-height:1.55;margin:14px 0 0">
+        ${lang === "en"
+          ? "Also stored in <span class=\"code\">data/credentials.txt</span> on first run. After rotate, update localStorage login yourself (auto-updated in this browser)."
+          : "首次启动写入 <span class=\"code\">data/credentials.txt</span>。轮换后本浏览器会话会自动更新；其他设备需重新登录。"}
+      </p>
     </div>`;
 }
 
@@ -1689,6 +1733,85 @@ function bindPage() {
     $("#dash-import-go")?.addEventListener("click", () => {
       state.page = "import";
       render();
+    });
+    $("#keys-tab")?.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        const tab = b.dataset.keysTab === "admin" ? "admin" : "access";
+        if (state.keysTab === tab) return;
+        state.keysTab = tab;
+        render();
+      });
+    });
+    $("#btn-admin-reveal")?.addEventListener("click", async () => {
+      if (state.revealedAdminToken && !state.rotatedAdminToken) {
+        state.revealedAdminToken = null;
+        render();
+        return;
+      }
+      try {
+        const data = await api("/admin/api/admin-token");
+        state.revealedAdminToken = data.key || "";
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-admin-copy")?.addEventListener("click", async () => {
+      try {
+        let key = state.revealedAdminToken || state.rotatedAdminToken;
+        if (!key) {
+          const data = await api("/admin/api/admin-token");
+          key = data.key || "";
+          state.revealedAdminToken = key;
+        }
+        if (!key) {
+          toast(lang === "en" ? "Empty token" : "密钥为空", "err");
+          return;
+        }
+        await navigator.clipboard.writeText(key);
+        toast(lang === "en" ? "Copied" : "已复制");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-admin-copy-rot")?.addEventListener("click", async () => {
+      const key = state.rotatedAdminToken;
+      if (!key) return;
+      try {
+        await navigator.clipboard.writeText(key);
+        toast(lang === "en" ? "Copied" : "已复制");
+      } catch {
+        toast(key);
+      }
+    });
+    $("#btn-admin-dismiss-rot")?.addEventListener("click", () => {
+      state.rotatedAdminToken = null;
+      render();
+    });
+    $("#btn-admin-rotate")?.addEventListener("click", async () => {
+      const msg =
+        lang === "en"
+          ? "Rotate admin token? Current sessions (this browser will auto-update) and old logins will stop working."
+          : "确认轮换管理密钥？旧密钥立即失效；本浏览器会自动更新登录态，其他设备需重新登录。";
+      if (!confirm(msg)) return;
+      try {
+        const data = await api("/admin/api/admin-token/rotate", { method: "POST", body: "{}" });
+        const newKey = data.key || "";
+        if (!newKey) throw new Error("empty token");
+        state.rotatedAdminToken = newKey;
+        state.revealedAdminToken = newKey;
+        state.token = newKey;
+        try {
+          localStorage.setItem(TOKEN_KEY, newKey);
+        } catch {
+          /* ignore */
+        }
+        toast(lang === "en" ? "Admin token rotated" : "管理密钥已轮换");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
     $("#btn-ak-create")?.addEventListener("click", async () => {
       const label = ($("#ak-label")?.value || "").trim();

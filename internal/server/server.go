@@ -97,7 +97,8 @@ func New(opts Options) http.Handler {
 	mux.Handle("/v1/", proxyHandler)
 	mux.Handle("/v1", proxyHandler)
 
-	// Admin API
+	// Admin API (token getter supports runtime rotate from dashboard)
+	adminTok := auth.AdminTokenFunc(func() string { return opts.Config.GetAdminToken() })
 	api := &admin.API{
 		Store:     opts.Store,
 		Pool:      opts.Pool,
@@ -108,14 +109,14 @@ func New(opts Options) http.Handler {
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
-	mux.Handle("/admin/api/", auth.RequireAdmin(opts.Config.AdminToken, adminMux))
+	mux.Handle("/admin/api/", auth.RequireAdmin(adminTok, adminMux))
 
 	// Metrics (optional). Default: require ADMIN_TOKEN when METRICS_AUTH=true (public admin UI safe).
 	if opts.Metrics != nil && opts.Config.MetricsEnabled {
 		opts.Metrics.SetEnabled(true)
 		h := opts.Metrics.Handler()
 		if opts.Config.MetricsAuth {
-			h = auth.RequireAdmin(opts.Config.AdminToken, h)
+			h = auth.RequireAdmin(adminTok, h)
 		}
 		mux.Handle("GET /metrics", h)
 	}
