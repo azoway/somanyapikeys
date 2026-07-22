@@ -192,3 +192,41 @@ func TestMappedModelInRequestLog(t *testing.T) {
 		t.Fatalf("mapped=%q total=%d", items[0].MappedModel, total)
 	}
 }
+
+func TestTokenUsageInStats(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.InsertRequestLog(ctx, RequestLog{
+		RequestID: "rid-tok-1", Method: "POST", Path: "/v1/chat/completions",
+		StatusCode: 200, Success: true,
+		PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertRequestLog(ctx, RequestLog{
+		RequestID: "rid-tok-2", Method: "POST", Path: "/v1/chat/completions",
+		StatusCode: 200, Success: true,
+		PromptTokens: 5, CompletionTokens: 7, TotalTokens: 12,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.PromptTokens != 15 || stats.CompletionTokens != 27 || stats.TotalTokens != 42 {
+		t.Fatalf("tokens prompt=%d completion=%d total=%d", stats.PromptTokens, stats.CompletionTokens, stats.TotalTokens)
+	}
+	items, _, err := st.ListRequestLogs(ctx, LogFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].TotalTokens == 0 && items[1].TotalTokens == 0 {
+		t.Fatalf("list should include token fields: %+v", items)
+	}
+}

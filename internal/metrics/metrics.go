@@ -21,6 +21,9 @@ type Registry struct {
 	upstreamFail    atomic.Int64
 	upstreamLatency *latencyHist
 	rateLimited     atomic.Int64
+	promptTokens    atomic.Int64
+	completionTokens atomic.Int64
+	totalTokens     atomic.Int64
 }
 
 func New() *Registry {
@@ -82,6 +85,24 @@ func (r *Registry) IncRateLimited() {
 	r.rateLimited.Add(1)
 }
 
+// AddTokens records OpenAI-compatible usage parsed from upstream responses.
+func (r *Registry) AddTokens(prompt, completion, total int64) {
+	if r == nil || !r.enabled.Load() {
+		return
+	}
+	if prompt > 0 {
+		r.promptTokens.Add(prompt)
+	}
+	if completion > 0 {
+		r.completionTokens.Add(completion)
+	}
+	if total > 0 {
+		r.totalTokens.Add(total)
+	} else if prompt > 0 || completion > 0 {
+		r.totalTokens.Add(prompt + completion)
+	}
+}
+
 func (r *Registry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if r == nil || !r.enabled.Load() {
@@ -108,6 +129,11 @@ func (r *Registry) Handler() http.Handler {
 		b.WriteString("# HELP somanyapikeys_rate_limited_total Gateway rate-limit rejections\n")
 		b.WriteString("# TYPE somanyapikeys_rate_limited_total counter\n")
 		fmt.Fprintf(&b, "somanyapikeys_rate_limited_total %d\n", r.rateLimited.Load())
+		b.WriteString("# HELP somanyapikeys_tokens_total Token usage by type (process lifetime)\n")
+		b.WriteString("# TYPE somanyapikeys_tokens_total counter\n")
+		fmt.Fprintf(&b, "somanyapikeys_tokens_total{type=%q} %d\n", "prompt", r.promptTokens.Load())
+		fmt.Fprintf(&b, "somanyapikeys_tokens_total{type=%q} %d\n", "completion", r.completionTokens.Load())
+		fmt.Fprintf(&b, "somanyapikeys_tokens_total{type=%q} %d\n", "total", r.totalTokens.Load())
 		_, _ = w.Write([]byte(b.String()))
 	})
 }

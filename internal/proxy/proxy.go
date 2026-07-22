@@ -34,7 +34,9 @@ type Handler struct {
 	Logs            LogSink
 	Metrics         *metrics.Registry
 	MaxSwitch       int
-	Log             *slog.Logger
+	// StreamIncludeUsage injects stream_options.include_usage on streaming chat requests.
+	StreamIncludeUsage bool
+	Log                *slog.Logger
 }
 
 func (h *Handler) logs() LogSink {
@@ -74,6 +76,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	stream := wantsStream(body, r)
 	clientModel := extractModel(body)
+	if stream && h.StreamIncludeUsage {
+		if rewritten, ok := injectStreamIncludeUsage(body); ok {
+			body = rewritten
+		}
+	}
 	max := h.MaxSwitch
 	if max < 1 {
 		max = 1
@@ -94,6 +101,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = h.logs().InsertRequestLog(context.Background(), reqLog)
 		if h.Metrics != nil {
 			h.Metrics.IncRequest(reqLog.StatusCode)
+			if reqLog.PromptTokens > 0 || reqLog.CompletionTokens > 0 || reqLog.TotalTokens > 0 {
+				h.Metrics.AddTokens(reqLog.PromptTokens, reqLog.CompletionTokens, reqLog.TotalTokens)
+			}
 		}
 	}
 
@@ -216,7 +226,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Streaming success path: headers already written
+		// Streaming success path: headers already written; usage parsed from SSE body if available.
 		if stream && status > 0 && headersSent(w) {
 			success := status >= 200 && status < 300
 			if success {
@@ -244,6 +254,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reqLog.EndpointID = &key.EndpointID
 			reqLog.EndpointURL = base
 			reqLog.MappedModel = mappedModel
+			if pt, ct, tt := extractUsageFromSSE(respBody); tt > 0 || pt > 0 || ct > 0 {
+				reqLog.PromptTokens = pt
+				reqLog.CompletionTokens = ct
+				reqLog.TotalTokens = tt
+			}
 			finish()
 			return
 		}
@@ -276,6 +291,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reqLog.EndpointID = &key.EndpointID
 			reqLog.EndpointURL = base
 			reqLog.MappedModel = mappedModel
+			if pt, ct, tt := extractUsage(respBody); tt > 0 || pt > 0 || ct > 0 {
+				reqLog.PromptTokens = pt
+				reqLog.CompletionTokens = ct
+				reqLog.TotalTokens = tt
+			}
 			finish()
 			return
 		}
@@ -479,12 +499,16 @@ func (h *Handler) forward(
 		w.Header().Set("X-Gateway-Upstream-Status", fmt.Sprintf("%d", resp.StatusCode))
 		w.WriteHeader(resp.StatusCode)
 		flusher, _ := w.(http.Flusher)
+		// Ring-buffer the tail of the SSE stream so late usage events are kept.
+		const maxUsageCapture = 256 << 10 // 256 KiB
+		ring := newByteRing(maxUsageCapture)
 		buf := make([]byte, 32*1024)
 		for {
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
+				ring.Write(buf[:n])
 				if _, werr := w.Write(buf[:n]); werr != nil {
-					return resp.StatusCode, nil, resp.Header, werr
+					return resp.StatusCode, ring.Bytes(), resp.Header, werr
 				}
 				if flusher != nil {
 					flusher.Flush()
@@ -492,9 +516,9 @@ func (h *Handler) forward(
 			}
 			if readErr != nil {
 				if readErr == io.EOF {
-					return resp.StatusCode, nil, resp.Header, nil
+					return resp.StatusCode, ring.Bytes(), resp.Header, nil
 				}
-				return resp.StatusCode, nil, resp.Header, readErr
+				return resp.StatusCode, ring.Bytes(), resp.Header, readErr
 			}
 		}
 	}
@@ -536,6 +560,117 @@ func extractModel(body []byte) string {
 		return v
 	}
 	return ""
+}
+
+// injectStreamIncludeUsage sets stream_options.include_usage=true for OpenAI-compatible SSE usage.
+func injectStreamIncludeUsage(body []byte) ([]byte, bool) {
+	if len(body) == 0 {
+		return body, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body, false
+	}
+	stream, _ := m["stream"].(bool)
+	if !stream {
+		return body, false
+	}
+	if so, ok := m["stream_options"].(map[string]any); ok && so != nil {
+		if v, exists := so["include_usage"]; exists {
+			if b, ok := v.(bool); ok && b {
+				return body, false // already set
+			}
+		}
+		so["include_usage"] = true
+		m["stream_options"] = so
+	} else {
+		m["stream_options"] = map[string]any{"include_usage": true}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+// byteRing keeps the last max bytes written (for SSE usage at stream end).
+type byteRing struct {
+	max  int
+	buf  []byte
+	full bool
+}
+
+func newByteRing(max int) *byteRing {
+	if max < 1 {
+		max = 1
+	}
+	return &byteRing{max: max, buf: make([]byte, 0, max)}
+}
+
+func (r *byteRing) Write(p []byte) {
+	if len(p) >= r.max {
+		r.buf = append(r.buf[:0], p[len(p)-r.max:]...)
+		r.full = true
+		return
+	}
+	if len(r.buf)+len(p) <= r.max {
+		r.buf = append(r.buf, p...)
+		return
+	}
+	// drop from head
+	need := len(r.buf) + len(p) - r.max
+	r.buf = append(r.buf[need:], p...)
+	r.full = true
+}
+
+func (r *byteRing) Bytes() []byte {
+	return r.buf
+}
+
+// extractUsage reads OpenAI-compatible usage from a non-stream JSON response body.
+func extractUsage(body []byte) (prompt, completion, total int64) {
+	if len(body) == 0 {
+		return 0, 0, 0
+	}
+	var m struct {
+		Usage *struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil || m.Usage == nil {
+		return 0, 0, 0
+	}
+	prompt = m.Usage.PromptTokens
+	completion = m.Usage.CompletionTokens
+	total = m.Usage.TotalTokens
+	if total == 0 && (prompt > 0 || completion > 0) {
+		total = prompt + completion
+	}
+	return prompt, completion, total
+}
+
+// extractUsageFromSSE scans SSE data lines for the last usage object (stream_options.include_usage).
+func extractUsageFromSSE(body []byte) (prompt, completion, total int64) {
+	if len(body) == 0 {
+		return 0, 0, 0
+	}
+	// Walk lines; keep the last non-zero usage found.
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(line[len("data:"):])
+		if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+			continue
+		}
+		if p, c, t := extractUsage(payload); t > 0 || p > 0 || c > 0 {
+			prompt, completion, total = p, c, t
+		}
+	}
+	return prompt, completion, total
 }
 
 // rewriteModelInBody sets JSON "model" to target and returns the new body.

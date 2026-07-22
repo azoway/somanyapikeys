@@ -44,21 +44,41 @@ func New(opts Options) http.Handler {
 
 	client := proxy.NewHTTPClient(0, opts.Config.GlobalUpstreamMaxConns)
 	ph := &proxy.Handler{
-		DefaultUpstream: opts.Config.Upstream,
-		HTTPClient:      client,
-		Pool:            opts.Pool,
-		Store:           opts.Store,
-		Logs:            opts.Logs,
-		Metrics:         opts.Metrics,
-		MaxSwitch:       opts.Config.RetryMaxKeySwitches,
-		Log:             log,
+		DefaultUpstream:    opts.Config.Upstream,
+		HTTPClient:         client,
+		Pool:               opts.Pool,
+		Store:              opts.Store,
+		Logs:               opts.Logs,
+		Metrics:            opts.Metrics,
+		MaxSwitch:          opts.Config.RetryMaxKeySwitches,
+		StreamIncludeUsage: opts.Config.StreamIncludeUsage,
+		Log:                log,
 	}
 
+	// Per-access-key RPM must run *after* auth (context has AccessKeyAuth).
+	keyLim := ratelimit.NewKeyLimiter()
+	m := opts.Metrics
+	afterAuth := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := auth.AccessKeyAuthFromContext(r.Context()); a != nil && a.RateLimitPerMin > 0 {
+			key := "ak:" + strconv.FormatInt(a.ID, 10)
+			if !keyLim.Allow(key, a.RateLimitPerMin) {
+				if m != nil {
+					m.IncRateLimited()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"access key rate limit exceeded","type":"gateway_error","code":"rate_limited"}}`))
+				return
+			}
+		}
+		ph.ServeHTTP(w, r)
+	})
+
 	// OpenAI-compatible proxy: multi client access keys (+ optional legacy GATEWAY_TOKEN)
-	var proxyHandler http.Handler = auth.RequireBearerMulti(opts.Config.GatewayToken, opts.Store, ph)
+	var proxyHandler http.Handler = auth.RequireBearerMulti(opts.Config.GatewayToken, opts.Store, afterAuth)
 	if lim := ratelimit.NewPerIP(opts.Config.GatewayRateLimitPerMin); lim != nil {
 		inner := proxyHandler
-		m := opts.Metrics
 		proxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := ratelimit.ClientIP(r)
 			if !lim.Allow(ip) {
@@ -251,12 +271,17 @@ func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.
 	} else {
 		pool.SetAutoDisable(cfg.ProbeAutoDisable)
 	}
-	// interval: meta overrides env default
+	// interval: meta overrides env default (supports "d" day unit via admin; stored as Go duration)
 	pr.SetInterval(cfg.ProbeInterval)
 	if v, _ := st.GetMeta(ctx, "probe_interval"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute {
+		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute && d <= 365*24*time.Hour {
 			pr.SetInterval(d)
 		}
+	}
+	if v, _ := st.GetMeta(ctx, "probe_smart"); v != "" {
+		pr.SetSmart(v == "true" || v == "1")
+	} else {
+		pr.SetSmart(cfg.ProbeSmart)
 	}
 
 	// Log cleanup: meta overrides env defaults.

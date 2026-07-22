@@ -44,10 +44,15 @@ type Config struct {
 	CORSOrigins            []string // empty = no CORS; ["*"] = allow all
 	AllowPrivateEndpoints  bool     // allow private/link-local endpoint URLs
 	KeyEncryptionSecret    string   // if set, encrypt API keys at rest (AES-GCM)
-	GatewayRateLimitPerMin int  // 0 = disabled; per-IP limit on /v1
-	MetricsEnabled         bool // expose GET /metrics
-	MetricsAuth            bool // require ADMIN_TOKEN for /metrics (recommended when admin UI is public)
-	AsyncLogs              bool // buffer request/schedule logs asynchronously
+	GatewayRateLimitPerMin int      // 0 = disabled; per-IP limit on /v1
+	MetricsEnabled         bool     // expose GET /metrics
+	MetricsAuth            bool     // require ADMIN_TOKEN for /metrics (recommended when admin UI is public)
+	AsyncLogs              bool     // buffer request/schedule logs asynchronously
+	// StreamIncludeUsage injects stream_options.include_usage=true on streaming /v1 requests
+	// so token stats can be parsed from SSE (OpenAI-compatible).
+	StreamIncludeUsage bool
+	// ProbeSmart skips recently-valid keys and rechecks problem keys sooner on scheduled runs.
+	ProbeSmart bool
 
 	// EnvAdminSet / EnvGatewaySet: true when variable was explicitly present (non-empty) in environment.
 	EnvAdminSet   bool
@@ -95,8 +100,10 @@ func Load() (*Config, error) {
 		GatewayRateLimitPerMin: envInt("GATEWAY_RATE_LIMIT_PER_MIN", 0),
 		MetricsEnabled:         envBool("METRICS_ENABLED", true),
 		// Default true: safe when whole site (incl. admin UI) is public behind reverse proxy.
-		MetricsAuth: envBool("METRICS_AUTH", true),
-		AsyncLogs:   envBool("ASYNC_LOGS", true),
+		MetricsAuth:        envBool("METRICS_AUTH", true),
+		AsyncLogs:          envBool("ASYNC_LOGS", true),
+		StreamIncludeUsage: envBool("STREAM_INCLUDE_USAGE", true),
+		ProbeSmart:         envBool("PROBE_SMART", true),
 	}
 
 	if cfg.GatewayToken != "" && cfg.AdminToken != "" && cfg.GatewayToken == cfg.AdminToken {
@@ -176,7 +183,7 @@ func envDuration(key string, def time.Duration) time.Duration {
 	if v == "" {
 		return def
 	}
-	d, err := time.ParseDuration(v)
+	d, err := ParseFlexibleDuration(v)
 	if err != nil {
 		return def
 	}

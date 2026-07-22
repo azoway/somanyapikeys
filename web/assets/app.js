@@ -166,7 +166,8 @@ const state = {
   accessTotal: 0,
   modelsEndpointFilter: "",
   modelsQuery: "",
-  lastCreatedAccessKey: null, // full secret shown once
+  lastCreatedAccessKey: null, // full secret after create
+  revealedAccessKey: null, // { id, key } when admin reveals a key
   // single-key interactive test dialog
   keyTest: null, // { keyId, keyPrefix, endpointId, endpointName, model, message, maxTokens, running, result }
 };
@@ -240,17 +241,21 @@ function escapeAttr(s) {
 function normalizeInterval(s) {
   if (!s) return "30m";
   let ms = 0;
-  const re = /(\d+)(h|m|s)/g;
+  // Support Go durations plus day unit (e.g. 7d, 365d, 1d12h, 8760h).
+  const re = /(\d+(?:\.\d+)?)(d|h|m|s)/gi;
   let m;
   const str = String(s);
   while ((m = re.exec(str))) {
     const n = Number(m[1]);
-    if (m[2] === "h") ms += n * 3600000;
-    else if (m[2] === "m") ms += n * 60000;
-    else if (m[2] === "s") ms += n * 1000;
+    const u = m[2].toLowerCase();
+    if (u === "d") ms += n * 86400000;
+    else if (u === "h") ms += n * 3600000;
+    else if (u === "m") ms += n * 60000;
+    else if (u === "s") ms += n * 1000;
   }
   if (ms <= 0) return "30m";
   const mins = Math.round(ms / 60000);
+  if (mins % (60 * 24) === 0 && mins >= 60 * 24) return `${mins / (60 * 24)}d`;
   if (mins % 60 === 0 && mins >= 60) return `${mins / 60}h`;
   if (mins < 1) return "1m";
   return `${mins}m`;
@@ -482,6 +487,49 @@ function pageDashboard() {
     { label: "成功调用", value: s.success_total, hint: "累计 success", accent: "var(--accent)" },
     { label: "访问密钥", value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "客户端调 /v1", accent: "var(--purple)" },
   ];
+  const tokenCards = [
+    {
+      label: lang === "en" ? "Total (retained logs)" : "总计（保留日志）",
+      value: s.total_tokens,
+      hint: lang === "en" ? "Shrinks when logs are cleaned" : "日志清理后会变小",
+      accent: "var(--accent)",
+    },
+    {
+      label: "24h",
+      value: s.total_tokens_24h,
+      hint: `P ${fmtNum(s.prompt_tokens_24h)} · C ${fmtNum(s.completion_tokens_24h)}`,
+      accent: "var(--info)",
+    },
+    {
+      label: "7d",
+      value: s.total_tokens_7d,
+      hint: `P ${fmtNum(s.prompt_tokens_7d)} · C ${fmtNum(s.completion_tokens_7d)}`,
+      accent: "var(--purple)",
+    },
+    {
+      label: "Prompt",
+      value: s.prompt_tokens,
+      hint: lang === "en" ? "Input (all retained)" : "输入（全部保留）",
+      accent: "var(--info)",
+    },
+    {
+      label: "Completion",
+      value: s.completion_tokens,
+      hint: lang === "en" ? "Output (all retained)" : "输出（全部保留）",
+      accent: "var(--purple)",
+    },
+  ];
+  const topModels = s.top_models || [];
+  const topRows = topModels
+    .map(
+      (m) => `<tr>
+      <td class="mono">${escapeHtml(m.model || "—")}</td>
+      <td class="mono">${fmtNum(m.total_tokens)}</td>
+      <td class="mono muted">${fmtNum(m.prompt_tokens)} / ${fmtNum(m.completion_tokens)}</td>
+      <td class="mono muted">${fmtNum(m.requests)}</td>
+    </tr>`
+    )
+    .join("");
   const statusOrder = ["valid", "unknown", "rate_limited", "exhausted", "invalid", "error"];
   return `
     <div class="stats-grid">
@@ -495,6 +543,42 @@ function pageDashboard() {
         </div>`
         )
         .join("")}
+    </div>
+    <div class="panel" style="margin-bottom:16px">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">${lang === "en" ? "Token usage" : "Tokens 使用统计"}</div>
+          <div class="panel-sub">${lang === "en"
+            ? "Only requests with parsed upstream usage. Streaming: gateway injects stream_options.include_usage by default (STREAM_INCLUDE_USAGE)."
+            : "仅统计解析到上游 usage 的请求。流式默认注入 stream_options.include_usage（STREAM_INCLUDE_USAGE）。合计随日志保留窗口变化。"}</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:0 0 14px">
+          ${tokenCards
+            .map(
+              (c) => `
+            <div class="stat-card" style="--card-accent:${c.accent}">
+              <div class="stat-label">${c.label}</div>
+              <div class="stat-value">${fmtNum(c.value)}</div>
+              <div class="stat-hint">${c.hint}</div>
+            </div>`
+            )
+            .join("")}
+        </div>
+        ${
+          topModels.length
+            ? `<div class="table-wrap" style="max-height:220px;min-height:0">
+          <table class="keys">
+            <thead><tr>
+              <th>Model</th><th>Tokens</th><th>P / C</th><th>${lang === "en" ? "Reqs" : "请求数"}</th>
+            </tr></thead>
+            <tbody>${topRows}</tbody>
+          </table>
+        </div>`
+            : `<p class="muted" style="font-size:12px;margin:0">${lang === "en" ? "No usage samples yet." : "暂无 usage 样本（成功调用后出现）。"}</p>`
+        }
+      </div>
     </div>
     ${accessKeysPanel()}
     <div class="panel">
@@ -1020,8 +1104,28 @@ function pageProbe() {
     { v: "6h", label: "6 小时" },
     { v: "12h", label: "12 小时" },
     { v: "24h", label: "24 小时" },
+    { v: "7d", label: "7 天" },
+    { v: "30d", label: "30 天" },
+    { v: "365d", label: "365 天" },
   ];
   const known = presets.some((p) => p.v === current);
+  const longHint =
+    (() => {
+      const re = /(\d+(?:\.\d+)?)(d|h|m|s)/gi;
+      let ms = 0;
+      let m;
+      const str = String(current);
+      while ((m = re.exec(str))) {
+        const n = Number(m[1]);
+        const u = m[2].toLowerCase();
+        if (u === "d") ms += n * 86400000;
+        else if (u === "h") ms += n * 3600000;
+        else if (u === "m") ms += n * 60000;
+        else if (u === "s") ms += n * 1000;
+      }
+      return ms >= 7 * 86400000;
+    })();
+  const smartOn = s.probe_smart !== false && s.probe_smart !== 0;
   return `
     <div class="panel">
       <div class="panel-head">
@@ -1034,14 +1138,25 @@ function pageProbe() {
         <div class="setting-row">
           <div>
             <div class="setting-title">定时探测</div>
-            <div class="setting-desc">按下方频率自动扫描所有启用中的 Key</div>
+            <div class="setting-desc">按下方频率自动扫描启用中的 Key（智能模式可跳过近期 valid）</div>
           </div>
           <button class="toggle ${s.probe_enabled ? "on" : ""}" id="tog-probe"></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">智能探测</div>
+            <div class="setting-desc">定时任务优先问题 Key；近期 valid 可跳过以省配额。手动「立即全量」仍扫全部</div>
+          </div>
+          <button class="toggle ${smartOn ? "on" : ""}" id="tog-probe-smart"></button>
         </div>
         <div class="setting-row setting-row-stack">
           <div>
             <div class="setting-title">探测频率</div>
-            <div class="setting-desc">当前 <span class="code">${escapeHtml(current)}</span> · 范围 1m–24h</div>
+            <div class="setting-desc">当前 <span class="code">${escapeHtml(current)}</span> · 范围 1m–365d${
+              longHint
+                ? ` · <span style="color:var(--warn,#e6a23c)">间隔 ≥7 天时失效 Key 可能长期留在池中</span>`
+                : ""
+            }</div>
           </div>
           <div class="interval-controls">
             <div class="seg" id="interval-seg">
@@ -1053,7 +1168,7 @@ function pageProbe() {
                 .join("")}
             </div>
             <div class="toolbar" style="margin-top:10px">
-              <input class="input input-sm" id="interval-custom" style="width:100px" placeholder="如 45m" value="${known ? "" : escapeAttr(current)}" />
+              <input class="input input-sm" id="interval-custom" style="width:120px" placeholder="如 45m / 7d" value="${known ? "" : escapeAttr(current)}" />
               <button class="btn btn-secondary btn-sm" id="btn-interval-custom">应用自定义</button>
             </div>
           </div>
@@ -1080,22 +1195,31 @@ function pageProbe() {
 
 function pageReqLogsBody() {
   const rows = state.reqLogs
-    .map(
-      (l) => `<tr>
+    .map((l) => {
+      const tok =
+        l.total_tokens || l.prompt_tokens || l.completion_tokens
+          ? `${fmtNum(l.total_tokens || (l.prompt_tokens || 0) + (l.completion_tokens || 0))}`
+          : "—";
+      const tokTitle =
+        l.total_tokens || l.prompt_tokens || l.completion_tokens
+          ? `P ${l.prompt_tokens || 0} · C ${l.completion_tokens || 0} · T ${l.total_tokens || 0}`
+          : "";
+      return `<tr>
       <td class="mono" style="font-size:11px">${escapeHtml(l.request_id)}</td>
       <td class="mono muted">${fmtTime(l.created_at)}</td>
       <td class="mono">${escapeHtml(l.method)} ${escapeHtml(l.path)}</td>
       <td class="muted" title="${escapeAttr((l.mapped_model && l.mapped_model !== l.model) ? (l.model + " → " + l.mapped_model) : (l.model || ""))}">${escapeHtml(l.model || "—")}${l.mapped_model && l.mapped_model !== l.model ? ` <span class="muted">→ ${escapeHtml(l.mapped_model)}</span>` : ""}</td>
       <td class="mono">${l.status_code}</td>
       <td>${l.success ? badge("valid") : badge("invalid")}</td>
+      <td class="mono" title="${escapeAttr(tokTitle)}">${tok}</td>
       <td class="mono">${fmtNum(l.latency_ms)}ms</td>
       <td class="mono">×${l.attempts}</td>
       <td class="mono muted">#${l.key_id ?? "—"} ${escapeHtml(l.key_prefix || "")}</td>
       <td class="muted" title="${escapeAttr(l.endpoint_url || "")}">${escapeHtml(shortURL(l.endpoint_url))}</td>
       <td class="err-cell" title="${escapeAttr(l.error_message || "")}">${escapeHtml(l.error_message || "—")}</td>
       <td><button class="btn btn-ghost btn-sm" data-rid="${escapeAttr(l.request_id)}">${t("view_sched")}</button></td>
-    </tr>`
-    )
+    </tr>`;
+    })
     .join("");
   const from = state.reqTotal === 0 ? 0 : state.reqOffset + 1;
   const to = Math.min(state.reqOffset + 50, state.reqTotal);
@@ -1124,7 +1248,7 @@ function pageReqLogsBody() {
           <thead>
             <tr>
               <th>Request ID</th><th>Time</th><th>Path</th><th>Model</th><th>HTTP</th>
-              <th>OK</th><th>Latency</th><th>Attempts</th><th>Key</th><th>Endpoint</th><th>Error</th><th></th>
+              <th>OK</th><th>Tokens</th><th>Latency</th><th>Attempts</th><th>Key</th><th>Endpoint</th><th>Error</th><th></th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -1213,18 +1337,33 @@ function pageLogs() {
 }
 
 function accessKeysPanel() {
+  const revealed = state.revealedAccessKey;
   const rows = (state.accessKeys || [])
-    .map(
-      (k) => `<tr>
+    .map((k) => {
+      const isOpen = revealed && revealed.id === k.id && revealed.key;
+      const secretCell = isOpen
+        ? `<div class="mono" style="word-break:break-all;font-size:12px;max-width:280px">${escapeHtml(revealed.key)}</div>`
+        : `<span class="mono">${escapeHtml(k.key_prefix)}…</span>`;
+      const rpm = k.rate_limit_per_min ?? 0;
+      return `<tr>
       <td class="mono">#${k.id}</td>
-      <td class="mono">${escapeHtml(k.key_prefix)}</td>
+      <td>${secretCell}</td>
       <td>${escapeHtml(k.label || "—")}</td>
+      <td class="mono" title="${lang === "en" ? "Requests per minute (0=unlimited)" : "每分钟请求上限（0=不限）"}">
+        <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:72px" />
+      </td>
       <td><button class="toggle ${k.enabled ? "on" : ""}" data-ak-toggle="${k.id}" title="enable/disable"></button></td>
       <td class="mono muted">${fmtTime(k.last_used_at)}</td>
       <td class="mono muted">${fmtTime(k.created_at)}</td>
-      <td><button class="icon-btn danger" data-ak-del="${k.id}" title="delete">${icon("trash")}</button></td>
-    </tr>`
-    )
+      <td>
+        <div class="toolbar" style="gap:4px;justify-content:flex-end">
+          <button class="btn btn-ghost btn-sm" data-ak-reveal="${k.id}" title="${lang === "en" ? "Show" : "查看"}">${isOpen ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
+          <button class="btn btn-secondary btn-sm" data-ak-copy="${k.id}" title="${lang === "en" ? "Copy full key" : "复制完整密钥"}">${lang === "en" ? "Copy" : "复制"}</button>
+          <button class="icon-btn danger" data-ak-del="${k.id}" title="delete">${icon("trash")}</button>
+        </div>
+      </td>
+    </tr>`;
+    })
     .join("");
   const created = state.lastCreatedAccessKey;
   return `
@@ -1241,7 +1380,7 @@ function accessKeysPanel() {
         ${created ? `
         <div class="panel" style="margin-bottom:14px;border-color:var(--accent)">
           <div class="panel-body">
-            <div class="setting-title">${lang === "en" ? "Copy now — full key shown once" : "请立即复制 — 完整密钥仅显示一次"}</div>
+            <div class="setting-title">${lang === "en" ? "New key created" : "新密钥已创建"}</div>
             <div class="mono" style="margin-top:8px;word-break:break-all;font-size:13px;padding:10px;background:var(--bg-0);border-radius:8px">${escapeHtml(created.key)}</div>
             <div class="toolbar" style="margin-top:10px">
               <button class="btn btn-primary btn-sm" id="btn-ak-copy">${lang === "en" ? "Copy" : "复制"}</button>
@@ -1256,8 +1395,8 @@ function accessKeysPanel() {
         </div>
         <p class="muted" style="font-size:12px;line-height:1.55;margin-bottom:12px">
           ${lang === "en"
-            ? `Use <span class="code">Authorization: Bearer &lt;key&gt;</span> on <span class="code">/v1</span> · ${fmtNum(state.accessTotal)} keys`
-            : `用法：<span class="code">Authorization: Bearer &lt;访问密钥&gt;</span> 请求 <span class="code">/v1</span> · 共 ${fmtNum(state.accessTotal)} 条`}
+            ? `Use <span class="code">Authorization: Bearer &lt;key&gt;</span> on <span class="code">/v1</span> · ${fmtNum(state.accessTotal)} keys · Show / Copy any time`
+            : `用法：<span class="code">Authorization: Bearer &lt;访问密钥&gt;</span> 请求 <span class="code">/v1</span> · 共 ${fmtNum(state.accessTotal)} 条 · 可随时查看 / 一键复制`}
         </p>
       </div>
       <div class="table-wrap" style="max-height:320px;min-height:0">
@@ -1267,7 +1406,8 @@ function accessKeysPanel() {
               <div class="empty-desc">${lang === "en" ? "First run creates one automatically." : "首次启动会自动生成一条。"}</div></div>`
             : `<table class="keys">
           <thead><tr>
-            <th>ID</th><th>Prefix</th><th>${lang === "en" ? "Label" : "备注"}</th><th>${lang === "en" ? "Enabled" : "启用"}</th>
+            <th>ID</th><th>${lang === "en" ? "Secret" : "密钥"}</th><th>${lang === "en" ? "Label" : "备注"}</th>
+            <th>RPM</th><th>${lang === "en" ? "Enabled" : "启用"}</th>
             <th>${lang === "en" ? "Last used" : "最近使用"}</th><th>${lang === "en" ? "Created" : "创建时间"}</th><th></th>
           </tr></thead>
           <tbody>${rows}</tbody>
@@ -1580,6 +1720,70 @@ function bindPage() {
       state.lastCreatedAccessKey = null;
       render();
     });
+    const scheduleRevealHide = (id) => {
+      if (state._revealHideTimer) clearTimeout(state._revealHideTimer);
+      state._revealHideTimer = setTimeout(() => {
+        if (state.revealedAccessKey?.id === id) {
+          state.revealedAccessKey = null;
+          if (state.page === "dashboard") render();
+        }
+      }, 30000);
+    };
+    document.querySelectorAll("[data-ak-reveal]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.akReveal);
+        if (state.revealedAccessKey?.id === id) {
+          state.revealedAccessKey = null;
+          if (state._revealHideTimer) clearTimeout(state._revealHideTimer);
+          render();
+          return;
+        }
+        try {
+          const ak = await api(`/admin/api/access-keys/${id}`);
+          state.revealedAccessKey = { id: ak.id, key: ak.key };
+          scheduleRevealHide(id);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.akCopy);
+        try {
+          let key = state.revealedAccessKey?.id === id ? state.revealedAccessKey.key : null;
+          if (!key) {
+            const ak = await api(`/admin/api/access-keys/${id}`);
+            key = ak.key;
+            state.revealedAccessKey = { id: ak.id, key: ak.key };
+            scheduleRevealHide(id);
+          }
+          await navigator.clipboard.writeText(key);
+          toast(lang === "en" ? "Copied" : "已复制");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-rpm]").forEach((inp) => {
+      inp.addEventListener("change", async () => {
+        const id = Number(inp.dataset.akRpm);
+        const rpm = Math.max(0, Math.min(1_000_000, Number(inp.value) || 0));
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ rate_limit_per_min: rpm }),
+          });
+          toast(lang === "en" ? `RPM set to ${rpm || "unlimited"}` : `RPM 已设为 ${rpm || "不限"}`);
+          await loadAccessKeys();
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
     document.querySelectorAll("[data-ak-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.akToggle);
@@ -1601,7 +1805,9 @@ function bindPage() {
       btn.addEventListener("click", async () => {
         if (!confirm(lang === "en" ? "Delete this access key?" : "删除该访问密钥？")) return;
         try {
+          const delId = Number(btn.dataset.akDel);
           await api(`/admin/api/access-keys/${btn.dataset.akDel}`, { method: "DELETE" });
+          if (state.revealedAccessKey?.id === delId) state.revealedAccessKey = null;
           toast(lang === "en" ? "Deleted" : "已删除");
           await loadAccessKeys();
           render();
@@ -2013,6 +2219,19 @@ function bindPage() {
         toast(err.message, "err");
       }
     });
+    $("#tog-probe-smart")?.addEventListener("click", async () => {
+      const next = !(state.settings?.probe_smart !== false && state.settings?.probe_smart !== 0);
+      try {
+        state.settings = await api("/admin/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ probe_smart: next }),
+        });
+        toast(next ? "已开启智能探测" : "已关闭智能探测（定时全量）");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
     $("#tog-auto-disable")?.addEventListener("click", async () => {
       const next = !state.settings?.probe_auto_disable;
       try {
@@ -2033,7 +2252,7 @@ function bindPage() {
     $("#btn-interval-custom")?.addEventListener("click", () => {
       const v = ($("#interval-custom")?.value || "").trim();
       if (!v) {
-        toast("请输入间隔，例如 45m 或 2h", "err");
+        toast("请输入间隔，例如 45m、2h 或 7d", "err");
         return;
       }
       saveProbeInterval(v);

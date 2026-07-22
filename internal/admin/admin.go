@@ -43,6 +43,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 
 	// Client access keys (call /v1) — not upstream pool keys
 	mux.HandleFunc("GET /admin/api/access-keys", a.listAccessKeys)
+	mux.HandleFunc("GET /admin/api/access-keys/{id}", a.getAccessKey)
 	mux.HandleFunc("POST /admin/api/access-keys", a.createAccessKey)
 	mux.HandleFunc("PATCH /admin/api/access-keys/{id}", a.patchAccessKey)
 	mux.HandleFunc("DELETE /admin/api/access-keys/{id}", a.deleteAccessKey)
@@ -79,6 +80,8 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"probe_interval":          a.Probe.Interval().String(),
 		"probe_auto_disable":      a.Pool.AutoDisable(),
 		"probe_running":           a.Probe.Running(),
+		"probe_smart":             a.Probe.Smart(),
+		"stream_include_usage":    a.Config.StreamIncludeUsage,
 		"key_encryption":          store.EncryptionEnabled(),
 		"async_logs":              a.Config.AsyncLogs,
 		"metrics_enabled":         a.Config.MetricsEnabled,
@@ -124,6 +127,22 @@ func (a *API) listAccessKeys(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": total})
 }
 
+// getAccessKey returns one client key including the full secret (admin only).
+func (a *API) getAccessKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	ak, err := a.Store.GetAccessKey(r.Context(), id, true)
+	if err != nil {
+		writeErr(w, 404, err.Error())
+		return
+	}
+	_ = a.Store.InsertAdminAudit(r.Context(), "access_key_reveal", "access_key", id, "prefix="+ak.KeyPrefix)
+	writeJSON(w, 200, ak)
+}
+
 type createAccessKeyReq struct {
 	Label string `json:"label"`
 	Key   string `json:"key"` // optional custom secret; empty = auto-generate
@@ -142,8 +161,9 @@ func (a *API) createAccessKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchAccessKeyReq struct {
-	Label   *string `json:"label"`
-	Enabled *bool   `json:"enabled"`
+	Label           *string `json:"label"`
+	Enabled         *bool   `json:"enabled"`
+	RateLimitPerMin *int    `json:"rate_limit_per_min"`
 }
 
 func (a *API) patchAccessKey(w http.ResponseWriter, r *http.Request) {
@@ -165,6 +185,12 @@ func (a *API) patchAccessKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Enabled != nil {
 		if err := a.Store.SetAccessKeyEnabled(r.Context(), id, *req.Enabled); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.RateLimitPerMin != nil {
+		if err := a.Store.SetAccessKeyRateLimit(r.Context(), id, *req.RateLimitPerMin); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -462,6 +488,8 @@ func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
 		"probe_interval":     a.Probe.Interval().String(),
 		"probe_concurrency":  a.Config.ProbeConcurrency,
 		"probe_running":      a.Probe.Running(),
+		"probe_smart":        a.Probe.Smart(),
+		"stream_include_usage": a.Config.StreamIncludeUsage,
 	}
 	if a.LogClean != nil {
 		out["log_cleanup_enabled"] = a.LogClean.Enabled()
@@ -489,6 +517,7 @@ type settingsReq struct {
 	ProbeEnabled       *bool   `json:"probe_enabled"`
 	ProbeAutoDisable   *bool   `json:"probe_auto_disable"`
 	ProbeInterval      *string `json:"probe_interval"`
+	ProbeSmart         *bool   `json:"probe_smart"`
 	LogCleanupEnabled  *bool   `json:"log_cleanup_enabled"`
 	LogCleanupInterval *string `json:"log_cleanup_interval"`
 	LogKeepRequest     *int    `json:"log_keep_request"`
@@ -509,18 +538,22 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		a.Pool.SetAutoDisable(*req.ProbeAutoDisable)
 		_ = a.Store.SetMeta(r.Context(), "probe_auto_disable", strconv.FormatBool(*req.ProbeAutoDisable))
 	}
+	if req.ProbeSmart != nil {
+		a.Probe.SetSmart(*req.ProbeSmart)
+		_ = a.Store.SetMeta(r.Context(), "probe_smart", strconv.FormatBool(*req.ProbeSmart))
+	}
 	if req.ProbeInterval != nil {
-		d, err := time.ParseDuration(strings.TrimSpace(*req.ProbeInterval))
+		d, err := config.ParseFlexibleDuration(strings.TrimSpace(*req.ProbeInterval))
 		if err != nil {
-			writeErr(w, 400, "invalid probe_interval, use Go duration like 5m, 30m, 1h")
+			writeErr(w, 400, "invalid probe_interval, use Go duration like 5m, 30m, 1h, 7d (max 365d)")
 			return
 		}
 		if d < time.Minute {
 			writeErr(w, 400, "probe_interval minimum is 1m")
 			return
 		}
-		if d > 24*time.Hour {
-			writeErr(w, 400, "probe_interval maximum is 24h")
+		if d > 365*24*time.Hour {
+			writeErr(w, 400, "probe_interval maximum is 365d")
 			return
 		}
 		a.Probe.SetInterval(d)
@@ -943,3 +976,5 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": msg})
 }
+
+

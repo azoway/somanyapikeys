@@ -63,6 +63,22 @@ func TestBootstrapAndAccessKeys(t *testing.T) {
 	if ok {
 		t.Fatal("disabled key should fail")
 	}
+
+	// reveal full secret by id
+	got, err := st.GetAccessKey(ctx, ak.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Key != ak.Key {
+		t.Fatalf("reveal key mismatch got=%q want=%q", got.Key, ak.Key)
+	}
+	hidden, err := st.GetAccessKey(ctx, ak.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hidden.Key != "" {
+		t.Fatal("non-reveal must omit full key")
+	}
 }
 
 func TestRestrictDataFiles(t *testing.T) {

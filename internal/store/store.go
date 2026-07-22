@@ -121,6 +121,9 @@ CREATE TABLE IF NOT EXISTS request_logs (
   success INTEGER NOT NULL DEFAULT 0,
   error_message TEXT NOT NULL DEFAULT '',
   client_ip TEXT NOT NULL DEFAULT '',
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS schedule_logs (
@@ -249,6 +252,14 @@ func (s *Store) ensureColumns() error {
 	if !logCols["mapped_model"] {
 		if _, err := s.db.Exec(`ALTER TABLE request_logs ADD COLUMN mapped_model TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
+		}
+	}
+	// Token usage columns (OpenAI-compatible usage from upstream responses).
+	for _, col := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
+		if !logCols[col] {
+			if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE request_logs ADD COLUMN %s INTEGER NOT NULL DEFAULT 0`, col)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -895,6 +906,13 @@ LIMIT ?`
 }
 
 func (s *Store) ListEnabledForProbe(ctx context.Context) ([]APIKey, error) {
+	return s.ListEnabledForProbeSmart(ctx, false, 0)
+}
+
+// ListEnabledForProbeSmart returns enabled keys for a scheduled probe run.
+// When smart is true, skips keys that are currently valid and were probed within validSkip
+// (except status unknown/error/rate_limited/invalid/exhausted which always recheck).
+func (s *Store) ListEnabledForProbeSmart(ctx context.Context, smart bool, validSkip time.Duration) ([]APIKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
@@ -904,16 +922,32 @@ SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1
-ORDER BY k.last_probed_at IS NOT NULL, k.last_probed_at ASC, k.id ASC`)
+ORDER BY
+  CASE k.status
+    WHEN 'invalid' THEN 0
+    WHEN 'exhausted' THEN 1
+    WHEN 'error' THEN 2
+    WHEN 'rate_limited' THEN 3
+    WHEN 'unknown' THEN 4
+    ELSE 5
+  END,
+  k.last_probed_at IS NOT NULL, k.last_probed_at ASC, k.id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []APIKey
+	cutoff := time.Time{}
+	if smart && validSkip > 0 {
+		cutoff = nowUTC().Add(-validSkip)
+	}
 	for rows.Next() {
 		k, err := scanKey(rows)
 		if err != nil {
 			return nil, err
+		}
+		if smart && validSkip > 0 && k.Status == StatusValid && k.LastProbedAt != nil && k.LastProbedAt.After(cutoff) {
+			continue
 		}
 		out = append(out, k)
 	}
@@ -1023,37 +1057,71 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		return nil, err
 	}
 	st.Disabled = st.Total - st.Enabled
-	now := fmtTime(nowUTC())
+	nowStr := fmtTime(nowUTC())
 	if err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1
   AND (e.enabled IS NULL OR e.enabled = 1)
   AND (k.cooldown_until IS NULL OR k.cooldown_until < ?)
-  AND k.status NOT IN ('invalid', 'exhausted')`, now).Scan(&st.Available); err != nil {
+  AND k.status NOT IN ('invalid', 'exhausted')`, nowStr).Scan(&st.Available); err != nil {
 		return nil, err
 	}
 	if err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM api_keys
-WHERE enabled = 1 AND cooldown_until IS NOT NULL AND cooldown_until >= ?`, now).Scan(&st.InCooldown); err != nil {
+WHERE enabled = 1 AND cooldown_until IS NOT NULL AND cooldown_until >= ?`, nowStr).Scan(&st.InCooldown); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM api_keys GROUP BY status`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var status string
 		var n int64
 		if err := rows.Scan(&status, &n); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		st.ByStatus[status] = n
 	}
+	rows.Close()
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(success_count),0), COALESCE(SUM(fail_count),0) FROM api_keys`).
 		Scan(&st.SuccessTotal, &st.FailTotal)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM endpoints`).Scan(&st.Endpoints)
+	_ = s.db.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
+FROM request_logs`).Scan(&st.PromptTokens, &st.CompletionTokens, &st.TotalTokens)
+
+	clock := nowUTC()
+	since24 := fmtTime(clock.Add(-24 * time.Hour))
+	since7d := fmtTime(clock.Add(-7 * 24 * time.Hour))
+	_ = s.db.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
+FROM request_logs WHERE created_at >= ?`, since24).
+		Scan(&st.PromptTokens24h, &st.CompletionTokens24h, &st.TotalTokens24h)
+	_ = s.db.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
+FROM request_logs WHERE created_at >= ?`, since7d).
+		Scan(&st.PromptTokens7d, &st.CompletionTokens7d, &st.TotalTokens7d)
+
+	if mrows, err := s.db.QueryContext(ctx, `
+SELECT COALESCE(NULLIF(TRIM(model),''), '(none)') AS m,
+       COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0), COUNT(*)
+FROM request_logs
+WHERE total_tokens > 0 OR prompt_tokens > 0 OR completion_tokens > 0
+GROUP BY m
+ORDER BY 4 DESC
+LIMIT 8`); err == nil {
+		for mrows.Next() {
+			var tm TokenByModel
+			if err := mrows.Scan(&tm.Model, &tm.PromptTokens, &tm.CompletionTokens, &tm.TotalTokens, &tm.Requests); err != nil {
+				break
+			}
+			st.TopModels = append(st.TopModels, tm)
+		}
+		mrows.Close()
+	}
 
 	var lastProbe sql.NullString
 	_ = s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'last_probe_at'`).Scan(&lastProbe)
@@ -1105,10 +1173,12 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO request_logs (
   request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
-  key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip,
+  prompt_tokens, completion_tokens, total_tokens, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		l.RequestID, l.Method, l.Path, l.Model, l.MappedModel, stream, l.StatusCode, l.LatencyMs,
-		l.KeyID, l.KeyPrefix, l.EndpointID, l.EndpointURL, l.Attempts, success, l.ErrorMessage, l.ClientIP, ts)
+		l.KeyID, l.KeyPrefix, l.EndpointID, l.EndpointURL, l.Attempts, success, l.ErrorMessage, l.ClientIP,
+		l.PromptTokens, l.CompletionTokens, l.TotalTokens, ts)
 	return err
 }
 
@@ -1166,7 +1236,8 @@ func (s *Store) ListRequestLogs(ctx context.Context, f LogFilter) ([]RequestLog,
 	args2 := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
-       key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip, created_at
+       key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip,
+       prompt_tokens, completion_tokens, total_tokens, created_at
 FROM request_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
@@ -1816,7 +1887,7 @@ func (s *Store) LogCounts(ctx context.Context) (req int64, sched int64, err erro
 }
 
 // TrimLogs keeps the newest N request/schedule rows and deletes the rest.
-// Safe to call periodically; no-op when tables are already under the limit.
+// Uses max-id cutoff + batched deletes to avoid long single-statement locks on large tables.
 func (s *Store) TrimLogs(ctx context.Context, opts TrimLogsOpts) (*TrimLogsResult, error) {
 	keepReq := opts.KeepRequest
 	if keepReq <= 0 {
@@ -1838,26 +1909,59 @@ func (s *Store) TrimLogs(ctx context.Context, opts TrimLogsOpts) (*TrimLogsResul
 
 	res := &TrimLogsResult{RequestKept: keepReq, ScheduleKept: keepSched}
 
-	r, err := s.db.ExecContext(ctx, `
-DELETE FROM request_logs WHERE id NOT IN (
-  SELECT id FROM request_logs ORDER BY id DESC LIMIT ?
-)`, keepReq)
-	if err != nil {
-		return nil, fmt.Errorf("trim request_logs: %w", err)
+	var nReq int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM request_logs`).Scan(&nReq); err != nil {
+		return nil, err
 	}
-	if n, e := r.RowsAffected(); e == nil {
-		res.RequestDeleted = n
+	if nReq > int64(keepReq) {
+		var minKeepID int64
+		// id of the oldest row among the newest keepReq rows
+		err := s.db.QueryRowContext(ctx, `
+SELECT id FROM request_logs ORDER BY id DESC LIMIT 1 OFFSET ?`, keepReq-1).Scan(&minKeepID)
+		if err == nil {
+			const batch = 2000
+			for {
+				r, err := s.db.ExecContext(ctx, `
+DELETE FROM request_logs WHERE id < ? AND id IN (
+  SELECT id FROM request_logs WHERE id < ? ORDER BY id ASC LIMIT ?
+)`, minKeepID, minKeepID, batch)
+				if err != nil {
+					return nil, fmt.Errorf("trim request_logs: %w", err)
+				}
+				n, _ := r.RowsAffected()
+				res.RequestDeleted += n
+				if n < batch {
+					break
+				}
+			}
+		}
 	}
 
-	r, err = s.db.ExecContext(ctx, `
-DELETE FROM schedule_logs WHERE id NOT IN (
-  SELECT id FROM schedule_logs ORDER BY id DESC LIMIT ?
-)`, keepSched)
-	if err != nil {
-		return nil, fmt.Errorf("trim schedule_logs: %w", err)
+	var nSched int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schedule_logs`).Scan(&nSched); err != nil {
+		return nil, err
 	}
-	if n, e := r.RowsAffected(); e == nil {
-		res.ScheduleDeleted = n
+	if nSched > int64(keepSched) {
+		var minKeepID int64
+		err := s.db.QueryRowContext(ctx, `
+SELECT id FROM schedule_logs ORDER BY id DESC LIMIT 1 OFFSET ?`, keepSched-1).Scan(&minKeepID)
+		if err == nil {
+			const batch = 5000
+			for {
+				r, err := s.db.ExecContext(ctx, `
+DELETE FROM schedule_logs WHERE id < ? AND id IN (
+  SELECT id FROM schedule_logs WHERE id < ? ORDER BY id ASC LIMIT ?
+)`, minKeepID, minKeepID, batch)
+				if err != nil {
+					return nil, fmt.Errorf("trim schedule_logs: %w", err)
+				}
+				n, _ := r.RowsAffected()
+				res.ScheduleDeleted += n
+				if n < batch {
+					break
+				}
+			}
+		}
 	}
 
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM request_logs`).Scan(&res.RequestTotal)
@@ -1926,7 +2030,8 @@ func scanRequestLog(row scannable) (RequestLog, error) {
 	var created sql.NullString
 	err := row.Scan(
 		&l.ID, &l.RequestID, &l.Method, &l.Path, &l.Model, &l.MappedModel, &stream, &l.StatusCode, &l.LatencyMs,
-		&keyID, &l.KeyPrefix, &epID, &l.EndpointURL, &l.Attempts, &success, &l.ErrorMessage, &l.ClientIP, &created,
+		&keyID, &l.KeyPrefix, &epID, &l.EndpointURL, &l.Attempts, &success, &l.ErrorMessage, &l.ClientIP,
+		&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &created,
 	)
 	if err != nil {
 		return l, err

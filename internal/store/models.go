@@ -74,6 +74,28 @@ type Stats struct {
 	ProbeEnabled     bool             `json:"probe_enabled"`
 	ProbeAutoDisable bool             `json:"probe_auto_disable"`
 	LastProbeAt      *time.Time       `json:"last_probe_at,omitempty"`
+	// Token usage aggregated from request_logs (OpenAI-compatible usage).
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+	// Windowed totals (successful usage rows in request_logs).
+	PromptTokens24h     int64 `json:"prompt_tokens_24h"`
+	CompletionTokens24h int64 `json:"completion_tokens_24h"`
+	TotalTokens24h      int64 `json:"total_tokens_24h"`
+	PromptTokens7d      int64 `json:"prompt_tokens_7d"`
+	CompletionTokens7d  int64 `json:"completion_tokens_7d"`
+	TotalTokens7d       int64 `json:"total_tokens_7d"`
+	// Top models by total_tokens (lifetime in retained logs).
+	TopModels []TokenByModel `json:"top_models,omitempty"`
+}
+
+// TokenByModel is one model bucket for dashboard top lists.
+type TokenByModel struct {
+	Model            string `json:"model"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	Requests         int64  `json:"requests"`
 }
 
 type ImportOpts struct {
@@ -98,24 +120,27 @@ type BatchResult struct {
 
 // RequestLog is one client-facing proxy request (may include multiple schedule attempts).
 type RequestLog struct {
-	ID             int64     `json:"id"`
-	RequestID      string    `json:"request_id"`
-	Method         string    `json:"method"`
-	Path           string    `json:"path"`
-	Model          string    `json:"model,omitempty"`          // client-facing model
-	MappedModel    string    `json:"mapped_model,omitempty"`   // upstream model after mapping
-	Stream         bool      `json:"stream"`
-	StatusCode     int       `json:"status_code"`
-	LatencyMs      int64     `json:"latency_ms"`
-	KeyID          *int64    `json:"key_id,omitempty"`
-	KeyPrefix      string    `json:"key_prefix,omitempty"`
-	EndpointID     *int64    `json:"endpoint_id,omitempty"`
-	EndpointURL    string    `json:"endpoint_url,omitempty"`
-	Attempts       int       `json:"attempts"`
-	Success        bool      `json:"success"`
-	ErrorMessage   string    `json:"error_message,omitempty"`
-	ClientIP       string    `json:"client_ip,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	RequestID        string    `json:"request_id"`
+	Method           string    `json:"method"`
+	Path             string    `json:"path"`
+	Model            string    `json:"model,omitempty"`        // client-facing model
+	MappedModel      string    `json:"mapped_model,omitempty"` // upstream model after mapping
+	Stream           bool      `json:"stream"`
+	StatusCode       int       `json:"status_code"`
+	LatencyMs        int64     `json:"latency_ms"`
+	KeyID            *int64    `json:"key_id,omitempty"`
+	KeyPrefix        string    `json:"key_prefix,omitempty"`
+	EndpointID       *int64    `json:"endpoint_id,omitempty"`
+	EndpointURL      string    `json:"endpoint_url,omitempty"`
+	Attempts         int       `json:"attempts"`
+	Success          bool      `json:"success"`
+	ErrorMessage     string    `json:"error_message,omitempty"`
+	ClientIP         string    `json:"client_ip,omitempty"`
+	PromptTokens     int64     `json:"prompt_tokens,omitempty"`
+	CompletionTokens int64     `json:"completion_tokens,omitempty"`
+	TotalTokens      int64     `json:"total_tokens,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // ScheduleLog is one key-selection / upstream attempt within a request.

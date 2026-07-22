@@ -5,11 +5,34 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+
+	"github.com/azaslaq/somanyapikeys/internal/store"
 )
+
+// contextKey is unexported to avoid collisions.
+type contextKey int
+
+const accessKeyAuthKey contextKey = 1
 
 // AccessKeyValidator validates client Bearer tokens for /v1.
 type AccessKeyValidator interface {
 	ValidateAccessKey(ctx context.Context, plain string) (bool, error)
+}
+
+// AccessKeyAuthenticator returns auth metadata on success (preferred over bool-only validator).
+type AccessKeyAuthenticator interface {
+	AuthenticateAccessKey(ctx context.Context, plain string) (*store.AccessKeyAuth, error)
+}
+
+// WithAccessKeyAuth stores successful client-key auth on the request context.
+func WithAccessKeyAuth(ctx context.Context, a *store.AccessKeyAuth) context.Context {
+	return context.WithValue(ctx, accessKeyAuthKey, a)
+}
+
+// AccessKeyAuthFromContext returns client-key auth if present.
+func AccessKeyAuthFromContext(ctx context.Context) *store.AccessKeyAuth {
+	v, _ := ctx.Value(accessKeyAuthKey).(*store.AccessKeyAuth)
+	return v
 }
 
 func BearerToken(r *http.Request) string {
@@ -50,6 +73,7 @@ func RequireBearer(expected string, next http.Handler) http.Handler {
 }
 
 // RequireBearerMulti accepts either a legacy single expected token, or any enabled access key via validator.
+// If v implements AccessKeyAuthenticator, successful auth is attached to the request context.
 func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := BearerToken(r)
@@ -57,15 +81,23 @@ func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) 
 			unauthorized(w)
 			return
 		}
-		if legacy != "" && equal(tok, legacy) {
+		if legacy != "" && Equal(tok, legacy) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		if v != nil {
-			ok, err := v.ValidateAccessKey(r.Context(), tok)
-			if err == nil && ok {
-				next.ServeHTTP(w, r)
-				return
+			if authn, ok := v.(AccessKeyAuthenticator); ok {
+				a, err := authn.AuthenticateAccessKey(r.Context(), tok)
+				if err == nil && a != nil {
+					next.ServeHTTP(w, r.WithContext(WithAccessKeyAuth(r.Context(), a)))
+					return
+				}
+			} else {
+				ok, err := v.ValidateAccessKey(r.Context(), tok)
+				if err == nil && ok {
+					next.ServeHTTP(w, r)
+					return
+				}
 			}
 		}
 		unauthorized(w)

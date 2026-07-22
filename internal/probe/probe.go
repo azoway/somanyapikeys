@@ -34,9 +34,15 @@ type Worker struct {
 
 	enabled  atomic.Bool
 	running  atomic.Bool
+	smart    atomic.Bool // skip recently-valid keys on scheduled runs
 	interval atomic.Int64 // nanoseconds
 	kick     chan struct{}
 }
+
+// SetSmart enables stratified probing: problem keys always recheck; valid keys
+// may be skipped if probed within max(interval/3, 30m) of a scheduled run.
+func (w *Worker) SetSmart(v bool) { w.smart.Store(v) }
+func (w *Worker) Smart() bool     { return w.smart.Load() }
 
 type RunResult struct {
 	Total   int `json:"total"`
@@ -57,8 +63,8 @@ func (w *Worker) SetInterval(d time.Duration) {
 	if d < time.Minute {
 		d = time.Minute
 	}
-	if d > 24*time.Hour {
-		d = 24 * time.Hour
+	if d > 365*24*time.Hour {
+		d = 365 * 24 * time.Hour
 	}
 	w.interval.Store(int64(d))
 	if w.kick != nil {
@@ -108,14 +114,32 @@ func (w *Worker) loop(ctx context.Context) {
 			continue
 		case <-timer.C:
 			if w.enabled.Load() {
-				_, _ = w.RunAll(ctx)
+				_, _ = w.RunAllOpts(ctx, true)
 			}
 		}
 	}
 }
 
 func (w *Worker) RunAll(ctx context.Context) (*RunResult, error) {
-	keys, err := w.Store.ListEnabledForProbe(ctx)
+	return w.RunAllOpts(ctx, false)
+}
+
+// RunAllOpts runs a full probe. When scheduled is true and smart mode is on,
+// recently-valid keys may be skipped to reduce quota burn.
+func (w *Worker) RunAllOpts(ctx context.Context, scheduled bool) (*RunResult, error) {
+	smart := scheduled && w.smart.Load()
+	skip := time.Duration(0)
+	if smart {
+		// Re-check valid keys at most ~3× less often than the configured interval.
+		skip = w.Interval() / 3
+		if skip < 30*time.Minute {
+			skip = 30 * time.Minute
+		}
+		if skip > 7*24*time.Hour {
+			skip = 7 * 24 * time.Hour
+		}
+	}
+	keys, err := w.Store.ListEnabledForProbeSmart(ctx, smart, skip)
 	if err != nil {
 		return nil, err
 	}

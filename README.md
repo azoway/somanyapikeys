@@ -126,7 +126,7 @@ go run ./cmd/server
 
 侧边栏（中文）：
 
-1. **总览** — 池统计 + **访问密钥**（创建 / 启停 / 删除）
+1. **总览** — 池统计、**Tokens 使用**（24h/7d/Top models）、**访问密钥**（创建 / 查看 / 复制 / RPM / 启停 / 删除）
 2. **API 端点** — 上游 base URL
 3. **Key列表** — 上游 Key 池、筛选、单 Key 对话探测
 4. **导入** — 批量粘贴上游 Key
@@ -294,7 +294,9 @@ api.example.com {
 | `SERVER_ERROR_COOLDOWN` | `10s` | 上游 5xx 冷却 |
 | `INVALID_COOLDOWN` | `24h` | 判定失效后的冷却 |
 | `PROBE_ENABLED` | `false` | 启动时开启定时探测 |
-| `PROBE_INTERVAL` | `30m` | 探测间隔 |
+| `PROBE_INTERVAL` | `30m` | 探测间隔（支持 `7d` / `365d` 等 day 单位） |
+| `PROBE_SMART` | `true` | 定时探测跳过近期 valid Key，优先问题 Key |
+| `STREAM_INCLUDE_USAGE` | `true` | 流式请求自动注入 `stream_options.include_usage` 以便统计 tokens |
 | `PROBE_CONCURRENCY` | `10` | 探测并发 |
 | `PROBE_AUTO_DISABLE` | `false` | 失效自动禁用 |
 | `PROBE_TIMEOUT` | `15s` | 单 Key 探测超时 |
@@ -340,6 +342,7 @@ api.example.com {
 | GET | `/admin/api/stats` | 池统计 |
 | GET | `/admin/api/config` | 公开运行配置摘要 |
 | GET/POST | `/admin/api/access-keys` | 客户端访问密钥列表 / 创建 |
+| GET | `/admin/api/access-keys/{id}` | 查看完整访问密钥（可复制） |
 | PATCH/DELETE | `/admin/api/access-keys/{id}` | 启停 / 删除访问密钥 |
 | GET/POST | `/admin/api/endpoints` | 端点列表 / 添加 |
 | PATCH/DELETE | `/admin/api/endpoints/{id}` | 更新 / 删除端点 |

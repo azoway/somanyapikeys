@@ -8,19 +8,27 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
 // AccessKey is a client credential for calling the gateway /v1 API.
 // Distinct from APIKey (upstream provider keys in the pool).
 type AccessKey struct {
-	ID         int64      `json:"id"`
-	Key        string     `json:"key,omitempty"` // full secret only on create
-	KeyPrefix  string     `json:"key_prefix"`
-	Label      string     `json:"label"`
-	Enabled    bool       `json:"enabled"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID              int64      `json:"id"`
+	Key             string     `json:"key,omitempty"` // full secret only on create/reveal
+	KeyPrefix       string     `json:"key_prefix"`
+	Label           string     `json:"label"`
+	Enabled         bool       `json:"enabled"`
+	RateLimitPerMin int        `json:"rate_limit_per_min"` // 0 = unlimited (still subject to gateway IP limit)
+	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+}
+
+// AccessKeyAuth is the result of a successful client-key validation (hot path).
+type AccessKeyAuth struct {
+	ID              int64
+	RateLimitPerMin int
 }
 
 // AccessKeyFilter for list.
@@ -61,13 +69,36 @@ CREATE TABLE IF NOT EXISTS access_keys (
   key_prefix TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 0,
   last_used_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_access_keys_hash ON access_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_access_keys_enabled ON access_keys(enabled);
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	// Migration for existing DBs created before rate_limit_per_min.
+	cols, err := s.tableColumns("access_keys")
+	if err != nil {
+		return err
+	}
+	if !cols["rate_limit_per_min"] {
+		if _, err := s.db.Exec(`ALTER TABLE access_keys ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateAccessKey inserts a client key. If plain is empty, generates one.
@@ -106,20 +137,56 @@ func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*Acce
 		return nil, fmt.Errorf("access key already exists")
 	}
 	res, err := s.db.ExecContext(ctx, `
-INSERT INTO access_keys (key_value, key_hash, key_prefix, label, enabled, created_at)
-VALUES (?, ?, ?, ?, 1, ?)`, stored, hash, prefix, label, ts)
+INSERT INTO access_keys (key_value, key_hash, key_prefix, label, enabled, rate_limit_per_min, created_at)
+VALUES (?, ?, ?, ?, 1, 0, ?)`, stored, hash, prefix, label, ts)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	return &AccessKey{
-		ID:        id,
-		Key:       plain,
-		KeyPrefix: prefix,
-		Label:     label,
-		Enabled:   true,
-		CreatedAt: nowUTC(),
+		ID:              id,
+		Key:             plain,
+		KeyPrefix:       prefix,
+		Label:           label,
+		Enabled:         true,
+		RateLimitPerMin: 0,
+		CreatedAt:       nowUTC(),
 	}, nil
+}
+
+// GetAccessKey returns one client key by id.
+// When reveal is true, Key is the decrypted full secret (admin view/copy).
+func (s *Store) GetAccessKey(ctx context.Context, id int64, reveal bool) (*AccessKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var k AccessKey
+	var en int
+	var lastUsed, created sql.NullString
+	var stored string
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, key_value, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0), last_used_at, created_at
+FROM access_keys WHERE id = ?`, id).Scan(
+		&k.ID, &stored, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin, &lastUsed, &created)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	k.Enabled = en == 1
+	k.LastUsedAt = parseTimePtr(lastUsed)
+	if t := parseTimePtr(created); t != nil {
+		k.CreatedAt = *t
+	}
+	if reveal {
+		plain, err := OpenKey(stored)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt access key: %w", err)
+		}
+		k.Key = plain
+	}
+	return &k, nil
 }
 
 // ListAccessKeys returns client keys without full secrets.
@@ -152,7 +219,7 @@ func (s *Store) ListAccessKeys(ctx context.Context, f AccessKeyFilter) ([]Access
 	}
 	args2 := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, key_prefix, label, enabled, last_used_at, created_at
+SELECT id, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0), last_used_at, created_at
 FROM access_keys WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
@@ -163,7 +230,7 @@ FROM access_keys WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 		var k AccessKey
 		var en int
 		var lastUsed, created sql.NullString
-		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &en, &lastUsed, &created); err != nil {
+		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin, &lastUsed, &created); err != nil {
 			return nil, 0, err
 		}
 		k.Enabled = en == 1
@@ -219,6 +286,37 @@ func (s *Store) UpdateAccessKeyLabel(ctx context.Context, id int64, label string
 	return nil
 }
 
+// SetAccessKeyRateLimit sets per-key RPM (0 = unlimited).
+func (s *Store) SetAccessKeyRateLimit(ctx context.Context, id int64, rpm int) error {
+	if rpm < 0 {
+		rpm = 0
+	}
+	if rpm > 1_000_000 {
+		return fmt.Errorf("rate_limit_per_min too large")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE access_keys SET rate_limit_per_min = ? WHERE id = ?`, rpm, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
+// InsertAdminAudit records a sensitive admin action (e.g. access-key reveal).
+func (s *Store) InsertAdminAudit(ctx context.Context, action, targetType string, targetID int64, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO admin_audit (action, target_type, target_id, detail, created_at)
+VALUES (?, ?, ?, ?, ?)`, action, targetType, targetID, detail, fmtTime(nowUTC()))
+	return err
+}
+
 // DeleteAccessKey removes a client key.
 func (s *Store) DeleteAccessKey(ctx context.Context, id int64) error {
 	s.mu.Lock()
@@ -234,39 +332,72 @@ func (s *Store) DeleteAccessKey(ctx context.Context, id int64) error {
 	return nil
 }
 
+// lastUsedTouchMin is the minimum interval between last_used_at writes for one access key.
+const lastUsedTouchMin = 30 * time.Second
+
+var (
+	lastUsedTouchMu sync.Mutex
+	lastUsedTouchAt = map[int64]time.Time{}
+)
+
 // ValidateAccessKey checks Bearer token against enabled client keys.
-// On success optionally touches last_used_at.
+// On success optionally touches last_used_at (throttled).
 func (s *Store) ValidateAccessKey(ctx context.Context, plain string) (bool, error) {
+	auth, err := s.AuthenticateAccessKey(ctx, plain)
+	return auth != nil, err
+}
+
+// AuthenticateAccessKey validates the client key and returns id + rate limit for hot-path use.
+func (s *Store) AuthenticateAccessKey(ctx context.Context, plain string) (*AccessKeyAuth, error) {
 	plain = strings.TrimSpace(plain)
 	if plain == "" {
-		return false, nil
+		return nil, nil
 	}
 	hash := HashKey(plain)
 	s.mu.RLock()
 	var id int64
 	var enabled int
+	var rpm int
 	var stored string
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, enabled, key_value FROM access_keys WHERE key_hash = ? LIMIT 1`, hash).Scan(&id, &enabled, &stored)
+SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE key_hash = ? LIMIT 1`,
+		hash).Scan(&id, &enabled, &rpm, &stored)
 	s.mu.RUnlock()
 	if err == sql.ErrNoRows {
-		// Fallback: scan open (legacy rows without hash) — rare
-		return s.validateAccessKeySlow(ctx, plain)
+		return s.authenticateAccessKeySlow(ctx, plain)
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if enabled != 1 {
-		return false, nil
+		return nil, nil
 	}
 	opened, err := OpenKey(stored)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if !secureEqual(opened, plain) {
-		return false, nil
+		return nil, nil
 	}
-	// touch last used (best effort, separate lock)
+	s.touchAccessKeyLastUsed(id)
+	return &AccessKeyAuth{ID: id, RateLimitPerMin: rpm}, nil
+}
+
+func (s *Store) touchAccessKeyLastUsed(id int64) {
+	now := time.Now()
+	lastUsedTouchMu.Lock()
+	prev, ok := lastUsedTouchAt[id]
+	if ok && now.Sub(prev) < lastUsedTouchMin {
+		lastUsedTouchMu.Unlock()
+		return
+	}
+	lastUsedTouchAt[id] = now
+	// Cap map size for long-running processes.
+	if len(lastUsedTouchAt) > 10_000 {
+		lastUsedTouchAt = map[int64]time.Time{id: now}
+	}
+	lastUsedTouchMu.Unlock()
+
 	go func() {
 		ctx2, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -274,33 +405,45 @@ SELECT id, enabled, key_value FROM access_keys WHERE key_hash = ? LIMIT 1`, hash
 		_, _ = s.db.ExecContext(ctx2, `UPDATE access_keys SET last_used_at = ? WHERE id = ?`, fmtTime(nowUTC()), id)
 		s.mu.Unlock()
 	}()
-	return true, nil
 }
 
-func (s *Store) validateAccessKeySlow(ctx context.Context, plain string) (bool, error) {
+func (s *Store) authenticateAccessKeySlow(ctx context.Context, plain string) (*AccessKeyAuth, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT id, enabled, key_value FROM access_keys WHERE enabled = 1`)
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enabled = 1`)
 	if err != nil {
-		return false, err
+		s.mu.RUnlock()
+		return nil, err
 	}
-	defer rows.Close()
+	var match *AccessKeyAuth
 	for rows.Next() {
 		var id int64
-		var en int
+		var rpm int
 		var stored string
-		if err := rows.Scan(&id, &en, &stored); err != nil {
-			return false, err
+		if err := rows.Scan(&id, &rpm, &stored); err != nil {
+			rows.Close()
+			s.mu.RUnlock()
+			return nil, err
 		}
 		opened, err := OpenKey(stored)
 		if err != nil {
 			continue
 		}
 		if secureEqual(opened, plain) {
-			return true, nil
+			match = &AccessKeyAuth{ID: id, RateLimitPerMin: rpm}
+			break
 		}
 	}
-	return false, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if match != nil {
+		s.touchAccessKeyLastUsed(match.ID)
+	}
+	return match, nil
 }
 
 func secureEqual(a, b string) bool {
