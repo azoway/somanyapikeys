@@ -90,15 +90,21 @@ func New(opts Options) http.Handler {
 	api.Routes(adminMux)
 	mux.Handle("/admin/api/", auth.RequireAdmin(opts.Config.AdminToken, adminMux))
 
-	// Metrics (optional, unauthenticated — bind to private network in production)
+	// Metrics (optional). Default: require ADMIN_TOKEN when METRICS_AUTH=true (public admin UI safe).
 	if opts.Metrics != nil && opts.Config.MetricsEnabled {
 		opts.Metrics.SetEnabled(true)
-		mux.Handle("GET /metrics", opts.Metrics.Handler())
+		h := opts.Metrics.Handler()
+		if opts.Config.MetricsAuth {
+			h = auth.RequireAdmin(opts.Config.AdminToken, h)
+		}
+		mux.Handle("GET /metrics", h)
 	}
 
-	// Health (no auth)
+	// Liveness: public, minimal body — for LB / Caddy / k8s probes. No secrets.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
@@ -163,8 +169,9 @@ func withMiddleware(next http.Handler, log *slog.Logger, corsOrigins []string) h
 			}
 		}
 		next.ServeHTTP(ww, r)
-		// skip noisy static
-		if strings.HasPrefix(r.URL.Path, "/assets") {
+		// skip noisy static + probe endpoints
+		if strings.HasPrefix(r.URL.Path, "/assets") ||
+			r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			return
 		}
 		log.Info("request",

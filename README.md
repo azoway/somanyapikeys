@@ -116,8 +116,8 @@ go run ./cmd/server
 |------|------|
 | 管理台 | `http://localhost:8080/` |
 | 代理 base | `http://localhost:8080/v1` |
-| 健康检查 | `GET /healthz` |
-| 指标 | `GET /metrics`（默认开启、**无鉴权**，勿对公网裸露） |
+| 健康检查 | `GET /healthz`（公开、无密钥，适合 LB 探针） |
+| 指标 | `GET /metrics`（默认开启；**默认需 Admin 鉴权**，`METRICS_AUTH=true`） |
 
 ---
 
@@ -190,23 +190,91 @@ docker compose exec gateway cat /app/data/credentials.txt
 
 ## 反代与 TLS（Caddy 示例）
 
-进程默认**本地 HTTP** 监听（如 `:8080`）。TLS、域名、公网暴露请用 **Caddy / Nginx** 等反代完成。
+进程默认**本地 HTTP** 监听（如 `:8080`）。TLS、域名、公网入口请用 **Caddy / Nginx** 等反代完成。
 
-推荐：
+### 场景 A：管理台 + API 一并公网（你当前用法）
 
-- **公网**：只反代 `/v1`（访问密钥调用）。
-- **管理台** `/` 与 `/admin/api`：仅本机、内网或 VPN / SSH 隧道。
+整站反代到本机进程即可。保护依赖：
 
-示例（公网仅 API，管理台请另绑内网或本地访问）：
+- 强随机 **`ADMIN_TOKEN`**（管理台登录 / `/admin/api` / 默认 `/metrics`）
+- 客户端只用 **访问密钥** 调 `/v1`，不要把 Admin Token 发给调用方
+- HTTPS（Caddy 自动证书）
+- 浏览器侧勿在不可信设备保存 Token；定期轮换访问密钥
+
+```caddy
+# 管理台 + OpenAI 兼容 API 同一域名（HTTPS）
+gateway.example.com {
+    # 可选：压缩、安全头
+    encode gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+说明：
+
+| 路径 | 公网 | 鉴权 |
+|------|------|------|
+| `/` 管理台 UI | 可开 | 浏览器输入 Admin Token |
+| `/admin/api/*` | 可开 | `Authorization: Bearer <ADMIN_TOKEN>` |
+| `/v1/*` | 可开 | 访问密钥 `sk-gw-…` |
+| `/healthz` | 可开 | **无**（仅 `{"ok":true}`，适合探活） |
+| `/metrics` | 可开 | **默认需 Admin**（`METRICS_AUTH=true`） |
+
+Prometheus 抓取示例（带 Admin Token）：
+
+```yaml
+# scrape_configs 片段
+- job_name: somanyapikeys
+  scheme: https
+  metrics_path: /metrics
+  static_configs:
+    - targets: ["gateway.example.com"]
+  authorization:
+    type: Bearer
+    credentials: "sk-admin-…"   # 与管理台同一 ADMIN_TOKEN；建议专用只读网络或内网抓取
+```
+
+若 Prometheus 在内网、不想带 Token：本机进程设 `METRICS_AUTH=false`，并在 Caddy **不要** 把 `/metrics` 暴露到公网，例如：
+
+```caddy
+gateway.example.com {
+    # 公网拒绝 metrics（由内网直连 :8080 或另一条内网反代抓取）
+    @metrics path /metrics
+    respond @metrics 404
+
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### 场景 B：公网只暴露 API（管理台仅本机/内网）
 
 ```caddy
 api.example.com {
     reverse_proxy /v1/* 127.0.0.1:8080
-    # 不要把 /admin 或整站毫无限制地挂到公网
+    reverse_proxy /healthz 127.0.0.1:8080
+    # 不转发 /、/admin、/metrics
 }
 ```
 
-本机开发可直接访问 `http://127.0.0.1:8080/` 使用管理台。
+管理台：`ssh -L 8080:127.0.0.1:8080 user@host` 后访问 `http://127.0.0.1:8080/`。
+
+### healthz 与 metrics 说明
+
+| 端点 | 建议 | 原因 |
+|------|------|------|
+| **`GET /healthz`** | **保持公开、体积极小** | 负载均衡 / Caddy / k8s 探活需要无鉴权；当前仅返回 `{"ok":true}`，不含密钥与业务细节，**无需再加密**。进程日志默认**不打印** healthz 访问，避免刷屏。 |
+| **`GET /metrics`** | **默认 `METRICS_AUTH=true`** | 指标会暴露请求量、上游成败、换 Key 次数等运维面信息；管理台已公网时，无鉴权 metrics 等于白给侦察。抓取端带 Admin Bearer，或内网关闭鉴权且公网屏蔽该路径。 |
+| 关闭指标 | `METRICS_ENABLED=false` | 完全不注册路由 |
+
+本机开发可直接访问 `http://127.0.0.1:8080/`。
 
 ---
 
@@ -238,6 +306,7 @@ api.example.com {
 | `ALLOW_PRIVATE_ENDPOINTS` | `false` | 允许私有/本地域名端点（SSRF 放宽） |
 | `GATEWAY_RATE_LIMIT_PER_MIN` | `0` | `/v1` 每 IP 每分钟上限，`0`=关闭 |
 | `METRICS_ENABLED` | `true` | 暴露 `GET /metrics` |
+| `METRICS_AUTH` | `true` | `/metrics` 是否要求 Admin Token（公网管理台时请保持 true） |
 | `ASYNC_LOGS` | `true` | 异步缓冲写入请求/调度日志 |
 | `GLOBAL_UPSTREAM_MAX_CONNS` | `200` | 上游 HTTP 连接池相关上限 |
 
@@ -310,11 +379,12 @@ api.example.com {
 - **日志脱敏**：FIRST RUN 只打 prefix；完整密钥仅在 `credentials.txt`（`0600`）。
 - **文件权限**：数据目录 `0700`，库与凭证 `0600`（启动自动收紧）。
 - **落盘加密默认开启**：首次生成 `KEY_ENCRYPTION_SECRET`；备份务必包含 `key_encryption.secret`。
-- **部署模型**：默认本地 HTTP；TLS 与公网暴露由 Caddy/Nginx 等处理。公网建议**只暴露 `/v1`**，管理台走内网或隧道。
-- **Admin 失陷风险高**：可 export 全部上游 Key、配置自定义端点（出站带 Key）。请保护好 `ADMIN_TOKEN` 与管理面网络。
+- **部署模型**：默认本地 HTTP；TLS / 域名由 Caddy/Nginx 等处理。支持**整站公网**（管理台 + `/v1`）或仅暴露 API（见上文 Caddy 场景 A / B）。
+- **Admin 公网可用但失陷代价高**：可 export 全部上游 Key、配置自定义端点（出站带 Key）。务必使用强随机 `ADMIN_TOKEN`、HTTPS，并避免在公共电脑保存 Token。
+- **`/healthz` 公开无鉴权**：仅存活探测，可安全给负载均衡使用。
+- **`/metrics` 默认需 Admin 鉴权**（`METRICS_AUTH=true`）；内网抓取可关鉴权并在反代屏蔽公网路径。
 - **CORS** 默认关闭；浏览器跨域时再配置 `CORS_ORIGINS`。
 - **自定义端点** 默认禁止私有/本地域名；仅内网调试时打开 `ALLOW_PRIVATE_ENDPOINTS`。
-- **`/metrics` 无鉴权**：勿对公网裸露；可 `METRICS_ENABLED=false` 或反代限制。
 - 列表与日志只展示 Key **前缀**；`keys/export` 仍返回完整上游 Key。
 
 ---

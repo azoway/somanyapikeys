@@ -19,6 +19,7 @@ services:
       ALLOW_PRIVATE_ENDPOINTS: "${ALLOW_PRIVATE_ENDPOINTS:-false}"
       GATEWAY_RATE_LIMIT_PER_MIN: "${GATEWAY_RATE_LIMIT_PER_MIN:-0}"
       METRICS_ENABLED: "${METRICS_ENABLED:-true}"
+      METRICS_AUTH: "${METRICS_AUTH:-true}"
       ASYNC_LOGS: "${ASYNC_LOGS:-true}"
     volumes:
       - gateway-data:/app/data

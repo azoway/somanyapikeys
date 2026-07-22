@@ -82,6 +82,7 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"key_encryption":          store.EncryptionEnabled(),
 		"async_logs":              a.Config.AsyncLogs,
 		"metrics_enabled":         a.Config.MetricsEnabled,
+		"metrics_auth":            a.Config.MetricsAuth,
 		"gateway_rate_limit":      a.Config.GatewayRateLimitPerMin,
 		"allow_private_endpoints": a.Config.AllowPrivateEndpoints,
 		"cors_configured":         len(a.Config.CORSOrigins) > 0,

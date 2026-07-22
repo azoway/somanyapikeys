@@ -44,8 +44,9 @@ type Config struct {
 	CORSOrigins            []string // empty = no CORS; ["*"] = allow all
 	AllowPrivateEndpoints  bool     // allow private/link-local endpoint URLs
 	KeyEncryptionSecret    string   // if set, encrypt API keys at rest (AES-GCM)
-	GatewayRateLimitPerMin int      // 0 = disabled; per-IP limit on /v1
-	MetricsEnabled         bool
+	GatewayRateLimitPerMin int  // 0 = disabled; per-IP limit on /v1
+	MetricsEnabled         bool // expose GET /metrics
+	MetricsAuth            bool // require ADMIN_TOKEN for /metrics (recommended when admin UI is public)
 	AsyncLogs              bool // buffer request/schedule logs asynchronously
 
 	// EnvAdminSet / EnvGatewaySet: true when variable was explicitly present (non-empty) in environment.
@@ -93,7 +94,9 @@ func Load() (*Config, error) {
 		KeyEncryptionSecret:    env("KEY_ENCRYPTION_SECRET", ""),
 		GatewayRateLimitPerMin: envInt("GATEWAY_RATE_LIMIT_PER_MIN", 0),
 		MetricsEnabled:         envBool("METRICS_ENABLED", true),
-		AsyncLogs:              envBool("ASYNC_LOGS", true),
+		// Default true: safe when whole site (incl. admin UI) is public behind reverse proxy.
+		MetricsAuth: envBool("METRICS_AUTH", true),
+		AsyncLogs:   envBool("ASYNC_LOGS", true),
 	}
 
 	if cfg.GatewayToken != "" && cfg.AdminToken != "" && cfg.GatewayToken == cfg.AdminToken {
