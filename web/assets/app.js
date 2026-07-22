@@ -25,6 +25,12 @@ const state = {
   schedTotal: 0,
   schedOffset: 0,
   logFilter: { request_id: "", success: "" },
+  discoveredModels: [],
+  modelMaps: [],
+  modelsEndpointFilter: "",
+  modelsQuery: "",
+  // single-key interactive test dialog
+  keyTest: null, // { keyId, keyPrefix, endpointId, endpointName, model, message, maxTokens, running, result }
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -141,6 +147,7 @@ function icon(name) {
     plug: `<path d="M12 22v-5M9 8V2m6 6V2M7 8h10v4a5 5 0 0 1-10 0V8Z"/>`,
     list: `<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>`,
     layers: `<path d="m12 2 9 4.5-9 4.5L3 6.5 12 2Zm0 9 9 4.5-9 4.5-9-4.5L12 11Z"/>`,
+    cpu: `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3M20 9h3m-3 6h3"/>`,
     // Octocat mark (filled)
     github: `<path fill="currentColor" stroke="none" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3Z"/>`,
   };
@@ -224,6 +231,7 @@ function shell(title, bodyHTML) {
     { id: "keys", label: "Key 池", ic: "key" },
     { id: "import", label: "批量导入", ic: "import" },
     { id: "endpoints", label: "API 端点", ic: "plug" },
+    { id: "models", label: "模型", ic: "cpu" },
     { id: "probe", label: "探测", ic: "radar" },
     { id: "reqlogs", label: "请求日志", ic: "list" },
     { id: "schedlogs", label: "调度日志", ic: "layers" },
@@ -388,7 +396,7 @@ function pageKeys() {
         <td>
           <div class="row-actions">
             <button class="icon-btn" data-prio="${k.id}" title="改优先级">P</button>
-            <button class="icon-btn" data-probe-one="${k.id}" title="探测">${icon("radar")}</button>
+            <button class="icon-btn" data-key-test="${k.id}" title="单 Key 对话探测">${icon("radar")}</button>
             <button class="icon-btn danger" data-del="${k.id}" title="删除">${icon("trash")}</button>
           </div>
         </td>
@@ -400,11 +408,12 @@ function pageKeys() {
   const to = Math.min(state.offset + state.limit, state.total);
 
   return `
+    ${keyTestModalHTML()}
     <div class="panel">
       <div class="panel-head">
         <div>
           <div class="panel-title">API Key 列表</div>
-          <div class="panel-sub">共 ${fmtNum(state.total)} 条 · 按优先级降序 · 单页 ${state.limit}</div>
+          <div class="panel-sub">共 ${fmtNum(state.total)} 条 · 按优先级降序 · 单页 ${state.limit} · 雷达按钮可自定义模型/对话探测</div>
         </div>
         <div class="toolbar">
           <div class="seg" id="status-seg">
@@ -467,6 +476,133 @@ function pageKeys() {
         </div>
       </div>
     </div>`;
+}
+
+function defaultProbeModels() {
+  const cfgModel = state.config?.probe_model || state.settings?.probe_model || "meta/llama-3.1-8b-instruct";
+  const discovered = (state.discoveredModels || []).map((m) => m.model_id).filter(Boolean);
+  const mapped = (state.modelMaps || [])
+    .filter((m) => m.enabled)
+    .flatMap((m) => [m.client_model, m.target_model])
+    .filter(Boolean);
+  const base = [
+    cfgModel,
+    "meta/llama-3.1-8b-instruct",
+    "deepseek-ai/deepseek-v4-pro",
+    "google/gemma-2-2b-it",
+    "mistralai/mistral-7b-instruct-v0.3",
+  ];
+  return [...new Set([...base, ...mapped, ...discovered])].filter(Boolean);
+}
+
+function keyTestModalHTML() {
+  const t = state.keyTest;
+  if (!t) return "";
+  const models = defaultProbeModels();
+  // prefer models for this key's endpoint when discovered list is filtered
+  const epModels = (state.discoveredModels || [])
+    .filter((m) => !t.endpointId || String(m.endpoint_id) === String(t.endpointId))
+    .map((m) => m.model_id);
+  const options = [...new Set([...(epModels.length ? epModels : []), ...models, t.model].filter(Boolean))];
+  const modelOpts = options
+    .map((id) => `<option value="${escapeAttr(id)}" ${id === t.model ? "selected" : ""}>${escapeHtml(id)}</option>`)
+    .join("");
+  const res = t.result;
+  let resultHTML = "";
+  if (t.running) {
+    resultHTML = `<div class="key-test-result running">请求上游中…</div>`;
+  } else if (res) {
+    const okCls = res.ok ? "ok" : "err";
+    resultHTML = `
+      <div class="key-test-result ${okCls}">
+        <div class="key-test-meta">
+          <span>${badge(res.status || (res.ok ? "valid" : "error"))}</span>
+          <span class="mono">HTTP ${res.status_code ?? "—"}</span>
+          <span class="mono">${fmtNum(res.latency_ms)}ms</span>
+          ${res.response_model ? `<span class="mono muted">resp: ${escapeHtml(res.response_model)}</span>` : ""}
+        </div>
+        ${
+          res.content
+            ? `<div class="key-test-content"><div class="key-test-label">模型回复</div><pre>${escapeHtml(res.content)}</pre></div>`
+            : ""
+        }
+        ${
+          res.error_message
+            ? `<div class="key-test-content"><div class="key-test-label">错误 / 说明</div><pre class="err-text">${escapeHtml(res.error_message)}</pre></div>`
+            : ""
+        }
+        ${
+          res.response_body
+            ? `<details class="key-test-raw"><summary>原始响应</summary><pre>${escapeHtml(res.response_body)}</pre></details>`
+            : ""
+        }
+      </div>`;
+  }
+  return `
+    <div class="modal-backdrop" id="key-test-backdrop">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="key-test-title">
+        <div class="modal-head">
+          <div>
+            <div class="modal-title" id="key-test-title">单 Key 对话探测</div>
+            <div class="modal-sub mono">#${t.keyId} ${escapeHtml(t.keyPrefix || "")} · ${escapeHtml(t.endpointName || "—")}</div>
+          </div>
+          <button class="icon-btn" id="key-test-close" title="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field" style="margin-bottom:12px">
+            <label>探测模型</label>
+            <select class="select mono" id="key-test-model">${modelOpts}</select>
+            <input class="input mono input-sm" id="key-test-model-custom" style="margin-top:8px" placeholder="或输入自定义 model id" value="" />
+          </div>
+          <div class="field" style="margin-bottom:12px">
+            <label>对话内容（user）</label>
+            <textarea class="textarea" id="key-test-message" rows="3" placeholder="ping">${escapeHtml(t.message || "ping")}</textarea>
+          </div>
+          <div class="field" style="margin-bottom:12px">
+            <label>max_tokens</label>
+            <input class="input input-sm" id="key-test-max-tokens" type="number" min="1" max="2048" value="${t.maxTokens || 64}" style="width:120px" />
+          </div>
+          ${resultHTML}
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-secondary" id="key-test-close-2">关闭</button>
+          <button class="btn btn-primary" id="key-test-run" ${t.running ? "disabled" : ""}>
+            ${icon("radar")} ${t.running ? "探测中…" : "发送探测"}
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openKeyTest(key) {
+  const cfgModel = state.config?.probe_model || "meta/llama-3.1-8b-instruct";
+  // prefer first mapped target or discovered model for this endpoint
+  const epModels = (state.discoveredModels || [])
+    .filter((m) => String(m.endpoint_id) === String(key.endpoint_id))
+    .map((m) => m.model_id);
+  const maps = (state.modelMaps || []).filter((m) => m.enabled);
+  const prefer =
+    maps.find((m) => m.endpoint_id === key.endpoint_id)?.target_model ||
+    maps.find((m) => !m.endpoint_id)?.target_model ||
+    epModels[0] ||
+    cfgModel;
+  state.keyTest = {
+    keyId: key.id,
+    keyPrefix: key.key_prefix,
+    endpointId: key.endpoint_id,
+    endpointName: key.endpoint_name || shortURL(key.endpoint_url),
+    model: prefer,
+    message: "ping",
+    maxTokens: 64,
+    running: false,
+    result: null,
+  };
+  render();
+}
+
+function closeKeyTest() {
+  state.keyTest = null;
+  render();
 }
 
 function pageImport() {
@@ -581,6 +717,121 @@ function pageEndpoints() {
           <p class="muted" style="margin-top:14px;font-size:12px;line-height:1.5">
             系统预置：<span class="code">https://integrate.api.nvidia.com/v1</span>。自定义端点须为 OpenAI 兼容协议。
           </p>
+        </div>
+      </div>
+    </div>`;
+}
+
+function pageModels() {
+  const epOpts = [
+    `<option value="">全部端点</option>`,
+    ...state.endpoints.map(
+      (e) =>
+        `<option value="${e.id}" ${String(state.modelsEndpointFilter) === String(e.id) ? "selected" : ""}>${escapeHtml(e.name)}</option>`
+    ),
+  ].join("");
+  const q = (state.modelsQuery || "").toLowerCase();
+  const models = (state.discoveredModels || []).filter((m) => {
+    if (state.modelsEndpointFilter && String(m.endpoint_id) !== String(state.modelsEndpointFilter)) return false;
+    if (q && !String(m.model_id || "").toLowerCase().includes(q) && !String(m.owned_by || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const modelRows = models
+    .map(
+      (m) => `<tr>
+      <td class="mono">${escapeHtml(m.model_id)}</td>
+      <td class="muted">${escapeHtml(m.owned_by || "—")}</td>
+      <td class="muted" title="${escapeAttr(m.endpoint_url || "")}">${escapeHtml(m.endpoint_name || "—")}</td>
+      <td class="mono muted">${fmtTime(m.discovered_at)}</td>
+      <td><button class="btn btn-ghost btn-sm" data-map-from="${escapeAttr(m.model_id)}" title="以此为上游目标新建映射">映射</button></td>
+    </tr>`
+    )
+    .join("");
+  const mapRows = (state.modelMaps || [])
+    .map(
+      (m) => `<tr>
+      <td class="mono">${escapeHtml(m.client_model)}</td>
+      <td class="mono">${escapeHtml(m.target_model)}</td>
+      <td class="muted">${m.endpoint_id ? escapeHtml(m.endpoint_name || "#" + m.endpoint_id) : "全局"}</td>
+      <td><button class="toggle ${m.enabled ? "on" : ""}" data-map-toggle="${m.id}" title="${m.enabled ? "禁用" : "启用"}"></button></td>
+      <td class="muted">${escapeHtml(m.note || "—")}</td>
+      <td><button class="icon-btn danger" data-map-del="${m.id}" title="删除">${icon("trash")}</button></td>
+    </tr>`
+    )
+    .join("");
+  const epMapOpts = [
+    `<option value="0">全局（所有端点）</option>`,
+    ...state.endpoints.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`),
+  ].join("");
+  const discoveredTargets = [...new Set((state.discoveredModels || []).map((m) => m.model_id).filter(Boolean))].sort();
+  const targetDatalist = discoveredTargets.map((id) => `<option value="${escapeAttr(id)}"></option>`).join("");
+  return `
+    <div class="settings-grid">
+      <div class="panel" style="grid-column:1/-1">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">上游模型探测</div>
+            <div class="panel-sub">对端点发 GET /models 拉取支持的模型列表并缓存 · 共 ${fmtNum(models.length)} 条显示</div>
+          </div>
+          <div class="toolbar">
+            <select class="select input-sm" id="models-ep-filter" style="width:auto">${epOpts}</select>
+            <input class="input input-sm" id="models-q" placeholder="筛选 model id" value="${escapeAttr(state.modelsQuery)}" style="width:140px" />
+            <button class="btn btn-secondary btn-sm" id="btn-models-refresh">刷新缓存</button>
+            <button class="btn btn-primary btn-sm" id="btn-models-discover">${icon("radar")} 探测模型</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${
+            !models.length
+              ? `<div class="empty"><div class="empty-title">暂无模型缓存</div><div class="empty-desc">选择端点后点击「探测模型」，需该端点下有启用中的 Key</div></div>`
+              : `<table class="keys">
+            <thead><tr><th>Model ID</th><th>Owned By</th><th>端点</th><th>探测时间</th><th></th></tr></thead>
+            <tbody>${modelRows}</tbody>
+          </table>`
+          }
+        </div>
+      </div>
+      <div class="panel" style="grid-column:1/-1">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">模型映射</div>
+            <div class="panel-sub">客户端请求中的 model 在转发前改写为上游真实 model · 端点规则优先于全局</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="settings-grid" style="margin-bottom:14px">
+            <div class="field">
+              <label>客户端 Model</label>
+              <input class="input mono" id="map-client" placeholder="例如 gpt-4o / claude-3" />
+            </div>
+            <div class="field">
+              <label>上游 Target Model</label>
+              <input class="input mono" id="map-target" list="map-target-list" placeholder="例如 meta/llama-3.1-8b-instruct" />
+              <datalist id="map-target-list">${targetDatalist}</datalist>
+            </div>
+            <div class="field">
+              <label>作用范围</label>
+              <select class="select" id="map-endpoint">${epMapOpts}</select>
+            </div>
+            <div class="field">
+              <label>备注（可选）</label>
+              <input class="input" id="map-note" placeholder="说明用途" />
+            </div>
+          </div>
+          <button class="btn btn-primary" id="btn-map-add">添加映射</button>
+          <p class="muted" style="margin-top:10px;font-size:12px;line-height:1.5">
+            请求日志记录客户端原始 model；调度日志在改写时标注 <span class="code">model A → B</span>。
+          </p>
+        </div>
+        <div class="table-wrap" style="max-height:none">
+          ${
+            !state.modelMaps?.length
+              ? `<div class="empty"><div class="empty-title">暂无映射</div></div>`
+              : `<table class="keys">
+            <thead><tr><th>客户端</th><th>上游目标</th><th>范围</th><th>启用</th><th>备注</th><th></th></tr></thead>
+            <tbody>${mapRows}</tbody>
+          </table>`
+          }
         </div>
       </div>
     </div>`;
@@ -919,6 +1170,7 @@ function pageAbout() {
             <li><strong>探测</strong>：定时/手动校验，可自动禁用失效 Key。</li>
             <li><strong>请求日志 + 调度日志</strong>：完整追溯每次选 Key 与上游结果。</li>
             <li><strong>日志自动清理</strong>：可配置保留条数与间隔，防止数据库无限膨胀。</li>
+            <li><strong>模型探测 + 映射</strong>：拉取上游 /models；客户端 model 可改写为上游 id。</li>
           </ul>
         </div>
       </div>
@@ -973,10 +1225,21 @@ async function render() {
   }
   // load page-specific data
   try {
-    if (state.page === "keys") await loadKeys();
-    if (state.page === "import" || state.page === "endpoints" || state.page === "keys") await loadEndpoints();
+    if (state.page === "keys") {
+      await loadKeys();
+      // models list for probe dropdown (cache ok if empty)
+      if (!state.discoveredModels?.length || !state.modelMaps) {
+        try {
+          await loadModelsPage();
+        } catch (_) {
+          /* optional */
+        }
+      }
+    }
+    if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models") await loadEndpoints();
     if (state.page === "reqlogs") await loadReqLogs();
     if (state.page === "schedlogs") await loadSchedLogs();
+    if (state.page === "models") await loadModelsPage();
     if (state.page === "settings" || state.page === "probe") {
       state.settings = await api("/admin/api/settings");
     }
@@ -995,6 +1258,7 @@ async function render() {
     keys: "Key 池",
     import: "批量导入",
     endpoints: "API 端点",
+    models: "模型",
     probe: "探测",
     reqlogs: "请求日志",
     schedlogs: "调度日志",
@@ -1006,6 +1270,7 @@ async function render() {
     keys: pageKeys,
     import: pageImport,
     endpoints: pageEndpoints,
+    models: pageModels,
     probe: pageProbe,
     reqlogs: pageReqLogs,
     schedlogs: pageSchedLogs,
@@ -1121,23 +1386,65 @@ function bindPage() {
         }
       });
     });
-    document.querySelectorAll("[data-probe-one]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.probeOne);
-        try {
-          toast("探测中…");
-          const res = await api("/admin/api/probe", {
-            method: "POST",
-            body: JSON.stringify({ ids: [id] }),
-          });
-          toast(`探测完成 valid=${res.valid} invalid=${res.invalid}`);
-          await loadStats();
-          render();
-        } catch (err) {
-          toast(err.message, "err");
+    document.querySelectorAll("[data-key-test]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number(btn.dataset.keyTest);
+        const key = (state.keys || []).find((k) => k.id === id);
+        if (!key) {
+          toast("Key 不在当前页", "err");
+          return;
         }
+        openKeyTest(key);
       });
     });
+    // key test modal bindings
+    if (state.keyTest) {
+      const close = () => closeKeyTest();
+      $("#key-test-close")?.addEventListener("click", close);
+      $("#key-test-close-2")?.addEventListener("click", close);
+      $("#key-test-backdrop")?.addEventListener("click", (e) => {
+        if (e.target.id === "key-test-backdrop") close();
+      });
+      $("#key-test-run")?.addEventListener("click", async () => {
+        const t = state.keyTest;
+        if (!t || t.running) return;
+        const custom = ($("#key-test-model-custom")?.value || "").trim();
+        const selected = ($("#key-test-model")?.value || "").trim();
+        const model = custom || selected;
+        const message = ($("#key-test-message")?.value || "").trim() || "ping";
+        const maxTokens = Number($("#key-test-max-tokens")?.value || 64) || 64;
+        if (!model) {
+          toast("请选择或输入模型", "err");
+          return;
+        }
+        t.model = model;
+        t.message = message;
+        t.maxTokens = maxTokens;
+        t.running = true;
+        t.result = null;
+        render();
+        try {
+          const res = await api(`/admin/api/keys/${t.keyId}/test`, {
+            method: "POST",
+            body: JSON.stringify({
+              model,
+              message,
+              max_tokens: maxTokens,
+              update_status: true,
+            }),
+          });
+          state.keyTest = { ...t, running: false, result: res };
+          toast(res.ok ? `探测成功 · ${res.latency_ms}ms` : `探测失败 · ${res.status || res.status_code}`, res.ok ? "ok" : "err");
+          await loadStats();
+          await loadKeys();
+          render();
+        } catch (err) {
+          state.keyTest = { ...t, running: false, result: { ok: false, error_message: err.message, status: "error" } };
+          toast(err.message, "err");
+          render();
+        }
+      });
+    }
     document.querySelectorAll("[data-batch]").forEach((btn) => {
       btn.addEventListener("click", () => batchAction(btn.dataset.batch));
     });
@@ -1243,6 +1550,108 @@ function bindPage() {
           await api(`/admin/api/endpoints/${btn.dataset.epDel}`, { method: "DELETE" });
           toast("已删除");
           await loadStats();
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+  }
+
+  if (state.page === "models") {
+    $("#models-ep-filter")?.addEventListener("change", (e) => {
+      state.modelsEndpointFilter = e.target.value;
+      render();
+    });
+    $("#models-q")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        state.modelsQuery = e.target.value.trim();
+        render();
+      }
+    });
+    $("#btn-models-refresh")?.addEventListener("click", async () => {
+      try {
+        await loadModelsPage();
+        render();
+        toast("已刷新");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-models-discover")?.addEventListener("click", async () => {
+      try {
+        toast("正在探测上游模型…");
+        const body = state.modelsEndpointFilter
+          ? { endpoint_id: Number(state.modelsEndpointFilter) }
+          : { all: true };
+        const res = await api("/admin/api/models/discover", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        const ok = res.endpoints_ok ?? 0;
+        const total = res.endpoints_total ?? 0;
+        const errs = (res.results || []).filter((r) => r.error).map((r) => `${r.endpoint_name || r.endpoint_id}: ${r.error}`);
+        toast(errs.length ? `完成 ${ok}/${total} · ${errs[0]}` : `探测完成 ${ok}/${total} 端点`, errs.length ? "err" : "ok");
+        await loadModelsPage();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.querySelectorAll("[data-map-from]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = $("#map-target");
+        if (t) t.value = btn.dataset.mapFrom || "";
+        const c = $("#map-client");
+        if (c && !c.value) c.focus();
+        toast("已填入上游目标，请填写客户端 model");
+      });
+    });
+    $("#btn-map-add")?.addEventListener("click", async () => {
+      const client_model = ($("#map-client")?.value || "").trim();
+      const target_model = ($("#map-target")?.value || "").trim();
+      const endpoint_id = Number($("#map-endpoint")?.value || 0);
+      const note = ($("#map-note")?.value || "").trim();
+      if (!client_model || !target_model) {
+        toast("请填写客户端与上游 model", "err");
+        return;
+      }
+      try {
+        await api("/admin/api/model-maps", {
+          method: "POST",
+          body: JSON.stringify({ client_model, target_model, endpoint_id, note }),
+        });
+        toast("映射已添加");
+        await loadModelsPage();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.querySelectorAll("[data-map-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.mapToggle);
+        const cur = (state.modelMaps || []).find((m) => m.id === id);
+        if (!cur) return;
+        try {
+          await api(`/admin/api/model-maps/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: !cur.enabled }),
+          });
+          await loadModelsPage();
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-map-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("删除该映射？")) return;
+        try {
+          await api(`/admin/api/model-maps/${btn.dataset.mapDel}`, { method: "DELETE" });
+          toast("已删除");
+          await loadModelsPage();
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -1504,6 +1913,16 @@ async function loadConfig() {
 async function loadEndpoints() {
   const data = await api("/admin/api/endpoints");
   state.endpoints = data.items || [];
+}
+async function loadModelsPage() {
+  const p = new URLSearchParams();
+  if (state.modelsEndpointFilter) p.set("endpoint_id", state.modelsEndpointFilter);
+  const [models, maps] = await Promise.all([
+    api(`/admin/api/models?${p}`),
+    api("/admin/api/model-maps"),
+  ]);
+  state.discoveredModels = models.items || [];
+  state.modelMaps = maps.items || [];
 }
 async function loadKeys() {
   const p = new URLSearchParams();

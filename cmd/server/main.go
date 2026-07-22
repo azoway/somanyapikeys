@@ -13,6 +13,7 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
 	"github.com/azaslaq/somanyapikeys/internal/logclean"
+	"github.com/azaslaq/somanyapikeys/internal/modelsync"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/proxy"
 	"github.com/azaslaq/somanyapikeys/internal/server"
@@ -65,6 +66,13 @@ func main() {
 	lc.SetInterval(cfg.LogCleanupInterval)
 	lc.SetEnabled(cfg.LogCleanupEnabled)
 
+	ms := &modelsync.Discoverer{
+		Store:       st,
+		Client:      client,
+		DefaultBase: cfg.Upstream,
+		Timeout:     cfg.ProbeTimeout,
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server.RestoreRuntimeSettings(ctx, st, pool, pr, lc, cfg)
@@ -74,13 +82,14 @@ func main() {
 	var webFS fs.FS = web.Files
 
 	handler := server.New(server.Options{
-		Config:   cfg,
-		Store:    st,
-		Pool:     pool,
-		Probe:    pr,
-		LogClean: lc,
-		WebFS:    webFS,
-		Log:      log,
+		Config:    cfg,
+		Store:     st,
+		Pool:      pool,
+		Probe:     pr,
+		LogClean:  lc,
+		ModelSync: ms,
+		WebFS:     webFS,
+		Log:       log,
 	})
 
 	srv := &http.Server{

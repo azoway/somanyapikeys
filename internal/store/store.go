@@ -115,6 +115,29 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS discovered_models (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint_id INTEGER NOT NULL,
+  model_id TEXT NOT NULL,
+  owned_by TEXT NOT NULL DEFAULT '',
+  object TEXT NOT NULL DEFAULT 'model',
+  raw_json TEXT NOT NULL DEFAULT '',
+  discovered_at TEXT NOT NULL,
+  UNIQUE(endpoint_id, model_id)
+);
+
+CREATE TABLE IF NOT EXISTS model_maps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_model TEXT NOT NULL,
+  target_model TEXT NOT NULL,
+  endpoint_id INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(client_model, endpoint_id)
+);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -132,6 +155,8 @@ CREATE INDEX IF NOT EXISTS idx_req_logs_created ON request_logs(created_at DESC)
 CREATE INDEX IF NOT EXISTS idx_req_logs_rid ON request_logs(request_id);
 CREATE INDEX IF NOT EXISTS idx_sched_logs_created ON schedule_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sched_logs_rid ON schedule_logs(request_id);
+CREATE INDEX IF NOT EXISTS idx_discovered_models_ep ON discovered_models(endpoint_id);
+CREATE INDEX IF NOT EXISTS idx_model_maps_client ON model_maps(client_model);
 `
 	if _, err := s.db.Exec(indexes); err != nil {
 		return err
@@ -1074,6 +1099,356 @@ FROM schedule_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 		out = append(out, l)
 	}
 	return out, total, rows.Err()
+}
+
+/* ── Discovered models ── */
+
+// ReplaceDiscoveredModels replaces the cached model list for one endpoint.
+func (s *Store) ReplaceDiscoveredModels(ctx context.Context, endpointID int64, models []DiscoveredModel) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM discovered_models WHERE endpoint_id = ?`, endpointID); err != nil {
+		return err
+	}
+	ts := fmtTime(nowUTC())
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO discovered_models (endpoint_id, model_id, owned_by, object, raw_json, discovered_at)
+VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, m := range models {
+		mid := strings.TrimSpace(m.ModelID)
+		if mid == "" {
+			continue
+		}
+		obj := m.Object
+		if obj == "" {
+			obj = "model"
+		}
+		if _, err := stmt.ExecContext(ctx, endpointID, mid, m.OwnedBy, obj, "", ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListDiscoveredModels(ctx context.Context, endpointID int64) ([]DiscoveredModel, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	q := `
+SELECT d.id, d.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
+       d.model_id, d.owned_by, d.object, d.discovered_at
+FROM discovered_models d
+LEFT JOIN endpoints e ON e.id = d.endpoint_id`
+	args := []any{}
+	if endpointID > 0 {
+		q += ` WHERE d.endpoint_id = ?`
+		args = append(args, endpointID)
+	}
+	q += ` ORDER BY d.endpoint_id ASC, d.model_id ASC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DiscoveredModel
+	for rows.Next() {
+		var m DiscoveredModel
+		var discovered sql.NullString
+		if err := rows.Scan(&m.ID, &m.EndpointID, &m.EndpointName, &m.EndpointURL,
+			&m.ModelID, &m.OwnedBy, &m.Object, &discovered); err != nil {
+			return nil, err
+		}
+		if t := parseTimePtr(discovered); t != nil {
+			m.DiscoveredAt = *t
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountDiscoveredModels(ctx context.Context, endpointID int64) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int64
+	var err error
+	if endpointID > 0 {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM discovered_models WHERE endpoint_id = ?`, endpointID).Scan(&n)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM discovered_models`).Scan(&n)
+	}
+	return n, err
+}
+
+// PickKeyForEndpoint returns one enabled key bound to the endpoint (prefers valid/healthy).
+func (s *Store) PickKeyForEndpoint(ctx context.Context, endpointID int64) (*APIKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := fmtTime(nowUTC())
+	row := s.db.QueryRowContext(ctx, `
+SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
+       k.priority, k.enabled, k.status, k.success_count, k.fail_count,
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+FROM api_keys k
+LEFT JOIN endpoints e ON e.id = k.endpoint_id
+WHERE k.enabled = 1 AND k.endpoint_id = ?
+  AND (e.enabled IS NULL OR e.enabled = 1)
+  AND (k.cooldown_until IS NULL OR k.cooldown_until < ?)
+  AND k.status NOT IN ('invalid', 'exhausted')
+ORDER BY
+  CASE k.status WHEN 'valid' THEN 0 WHEN 'unknown' THEN 1 WHEN 'rate_limited' THEN 2 WHEN 'error' THEN 3 ELSE 4 END,
+  k.priority DESC, k.id ASC
+LIMIT 1`, endpointID, now)
+	k, err := scanKey(row)
+	if err == sql.ErrNoRows {
+		// fallback: any enabled key on endpoint even if cooled/invalid-ish
+		row2 := s.db.QueryRowContext(ctx, `
+SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
+       k.priority, k.enabled, k.status, k.success_count, k.fail_count,
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+FROM api_keys k
+LEFT JOIN endpoints e ON e.id = k.endpoint_id
+WHERE k.enabled = 1 AND k.endpoint_id = ?
+ORDER BY k.priority DESC, k.id ASC LIMIT 1`, endpointID)
+		k2, err2 := scanKey(row2)
+		if err2 == sql.ErrNoRows {
+			return nil, nil
+		}
+		if err2 != nil {
+			return nil, err2
+		}
+		return &k2, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
+/* ── Model maps ── */
+
+func (s *Store) ListModelMaps(ctx context.Context) ([]ModelMap, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT m.id, m.client_model, m.target_model, m.endpoint_id, COALESCE(e.name,''),
+       m.enabled, m.note, m.created_at, m.updated_at
+FROM model_maps m
+LEFT JOIN endpoints e ON e.id = m.endpoint_id AND m.endpoint_id > 0
+ORDER BY m.client_model ASC, m.endpoint_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelMap
+	for rows.Next() {
+		m, err := scanModelMap(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetModelMap(ctx context.Context, id int64) (*ModelMap, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	row := s.db.QueryRowContext(ctx, `
+SELECT m.id, m.client_model, m.target_model, m.endpoint_id, COALESCE(e.name,''),
+       m.enabled, m.note, m.created_at, m.updated_at
+FROM model_maps m
+LEFT JOIN endpoints e ON e.id = m.endpoint_id AND m.endpoint_id > 0
+WHERE m.id = ?`, id)
+	m, err := scanModelMap(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// ResolveModelMap returns target model for client model + endpoint.
+// Prefers endpoint-scoped rule, then global (endpoint_id=0). Empty if no map.
+func (s *Store) ResolveModelMap(ctx context.Context, clientModel string, endpointID int64) (string, error) {
+	clientModel = strings.TrimSpace(clientModel)
+	if clientModel == "" {
+		return "", nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	// endpoint-specific first
+	if endpointID > 0 {
+		var target string
+		err := s.db.QueryRowContext(ctx, `
+SELECT target_model FROM model_maps
+WHERE enabled = 1 AND client_model = ? AND endpoint_id = ?
+LIMIT 1`, clientModel, endpointID).Scan(&target)
+		if err == nil && target != "" {
+			return target, nil
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return "", err
+		}
+	}
+	var target string
+	err := s.db.QueryRowContext(ctx, `
+SELECT target_model FROM model_maps
+WHERE enabled = 1 AND client_model = ? AND endpoint_id = 0
+LIMIT 1`, clientModel).Scan(&target)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (s *Store) CreateModelMap(ctx context.Context, clientModel, targetModel string, endpointID int64, note string) (*ModelMap, error) {
+	clientModel = strings.TrimSpace(clientModel)
+	targetModel = strings.TrimSpace(targetModel)
+	note = strings.TrimSpace(note)
+	if clientModel == "" || targetModel == "" {
+		return nil, fmt.Errorf("client_model and target_model required")
+	}
+	if endpointID < 0 {
+		endpointID = 0
+	}
+	if endpointID > 0 {
+		ep, err := s.GetEndpoint(ctx, endpointID)
+		if err != nil {
+			return nil, err
+		}
+		if ep == nil {
+			return nil, fmt.Errorf("endpoint not found")
+		}
+	}
+	ts := fmtTime(nowUTC())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `
+INSERT INTO model_maps (client_model, target_model, endpoint_id, enabled, note, created_at, updated_at)
+VALUES (?, ?, ?, 1, ?, ?, ?)`, clientModel, targetModel, endpointID, note, ts, ts)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, fmt.Errorf("mapping already exists for this client_model and endpoint")
+		}
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return s.getModelMapUnlocked(ctx, id)
+}
+
+func (s *Store) getModelMapUnlocked(ctx context.Context, id int64) (*ModelMap, error) {
+	// caller may hold write lock; use direct query without re-locking
+	row := s.db.QueryRowContext(ctx, `
+SELECT m.id, m.client_model, m.target_model, m.endpoint_id, COALESCE(e.name,''),
+       m.enabled, m.note, m.created_at, m.updated_at
+FROM model_maps m
+LEFT JOIN endpoints e ON e.id = m.endpoint_id AND m.endpoint_id > 0
+WHERE m.id = ?`, id)
+	m, err := scanModelMap(row)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (s *Store) UpdateModelMap(ctx context.Context, id int64, target *string, endpointID *int64, enabled *bool, note *string) error {
+	cur, err := s.GetModelMap(ctx, id)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return fmt.Errorf("not found")
+	}
+	tgt := cur.TargetModel
+	ep := cur.EndpointID
+	en := cur.Enabled
+	nt := cur.Note
+	if target != nil {
+		tgt = strings.TrimSpace(*target)
+		if tgt == "" {
+			return fmt.Errorf("target_model empty")
+		}
+	}
+	if endpointID != nil {
+		ep = *endpointID
+		if ep < 0 {
+			ep = 0
+		}
+		if ep > 0 {
+			e, err := s.GetEndpoint(ctx, ep)
+			if err != nil {
+				return err
+			}
+			if e == nil {
+				return fmt.Errorf("endpoint not found")
+			}
+		}
+	}
+	if enabled != nil {
+		en = *enabled
+	}
+	if note != nil {
+		nt = strings.TrimSpace(*note)
+	}
+	enI := 0
+	if en {
+		enI = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err = s.db.ExecContext(ctx, `
+UPDATE model_maps SET target_model = ?, endpoint_id = ?, enabled = ?, note = ?, updated_at = ?
+WHERE id = ?`, tgt, ep, enI, nt, fmtTime(nowUTC()), id)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
+		return fmt.Errorf("mapping conflict for this client_model and endpoint")
+	}
+	return err
+}
+
+func (s *Store) DeleteModelMap(ctx context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM model_maps WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
+func scanModelMap(row scannable) (ModelMap, error) {
+	var m ModelMap
+	var en int
+	var created, updated sql.NullString
+	err := row.Scan(&m.ID, &m.ClientModel, &m.TargetModel, &m.EndpointID, &m.EndpointName,
+		&en, &m.Note, &created, &updated)
+	if err != nil {
+		return m, err
+	}
+	m.Enabled = en == 1
+	if t := parseTimePtr(created); t != nil {
+		m.CreatedAt = *t
+	}
+	if t := parseTimePtr(updated); t != nil {
+		m.UpdatedAt = *t
+	}
+	return m, nil
 }
 
 // TrimLogsOpts controls how many newest rows to retain.

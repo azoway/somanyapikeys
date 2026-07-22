@@ -11,16 +11,18 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
 	"github.com/azaslaq/somanyapikeys/internal/logclean"
+	"github.com/azaslaq/somanyapikeys/internal/modelsync"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
 
 type API struct {
-	Store    *store.Store
-	Pool     *keypool.Pool
-	Probe    *probe.Worker
-	LogClean *logclean.Worker
-	Config   *config.Config
+	Store     *store.Store
+	Pool      *keypool.Pool
+	Probe     *probe.Worker
+	LogClean  *logclean.Worker
+	ModelSync *modelsync.Discoverer
+	Config    *config.Config
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
@@ -33,6 +35,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /admin/api/keys/{id}", a.patchKey)
 	mux.HandleFunc("DELETE /admin/api/keys/{id}", a.deleteKey)
 	mux.HandleFunc("POST /admin/api/probe", a.probe)
+	mux.HandleFunc("POST /admin/api/keys/{id}/test", a.testKey)
 	mux.HandleFunc("GET /admin/api/settings", a.getSettings)
 	mux.HandleFunc("PUT /admin/api/settings", a.putSettings)
 	mux.HandleFunc("POST /admin/api/logs/cleanup", a.runLogCleanup)
@@ -45,6 +48,13 @@ func (a *API) Routes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /admin/api/logs/requests", a.listRequestLogs)
 	mux.HandleFunc("GET /admin/api/logs/schedule", a.listScheduleLogs)
+
+	mux.HandleFunc("GET /admin/api/models", a.listDiscoveredModels)
+	mux.HandleFunc("POST /admin/api/models/discover", a.discoverModels)
+	mux.HandleFunc("GET /admin/api/model-maps", a.listModelMaps)
+	mux.HandleFunc("POST /admin/api/model-maps", a.createModelMap)
+	mux.HandleFunc("PATCH /admin/api/model-maps/{id}", a.patchModelMap)
+	mux.HandleFunc("DELETE /admin/api/model-maps/{id}", a.deleteModelMap)
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
@@ -295,6 +305,52 @@ func (a *API) probe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+type keyTestReq struct {
+	Model        string `json:"model"`
+	Message      string `json:"message"`
+	MaxTokens    int    `json:"max_tokens"`
+	UpdateStatus *bool  `json:"update_status"`
+}
+
+// testKey runs an interactive chat/completions against one key and returns the full response.
+func (a *API) testKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	var req keyTestReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	update := true
+	if req.UpdateStatus != nil {
+		update = *req.UpdateStatus
+	}
+	// Apply model mapping if client-facing name is configured.
+	model := strings.TrimSpace(req.Model)
+	if model != "" {
+		k, err := a.Store.GetKey(r.Context(), id)
+		if err == nil && k != nil {
+			if target, err := a.Store.ResolveModelMap(r.Context(), model, k.EndpointID); err == nil && target != "" {
+				model = target
+			}
+		}
+	}
+	res, err := a.Probe.ChatTest(r.Context(), id, probe.ChatTestOpts{
+		Model:        model,
+		Message:      req.Message,
+		MaxTokens:    req.MaxTokens,
+		UpdateStatus: update,
+	})
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"probe_enabled":      a.Probe.Enabled(),
@@ -502,6 +558,150 @@ func (a *API) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.Store.DeleteEndpoint(r.Context(), id); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+/* ── Models discovery + maps ── */
+
+func (a *API) listDiscoveredModels(w http.ResponseWriter, r *http.Request) {
+	var epID int64
+	if v := r.URL.Query().Get("endpoint_id"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeErr(w, 400, "bad endpoint_id")
+			return
+		}
+		epID = id
+	}
+	items, err := a.Store.ListDiscoveredModels(r.Context(), epID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.DiscoveredModel{}
+	}
+	total, _ := a.Store.CountDiscoveredModels(r.Context(), epID)
+	writeJSON(w, 200, map[string]any{"items": items, "total": total})
+}
+
+type discoverReq struct {
+	EndpointID *int64 `json:"endpoint_id"`
+	All        bool   `json:"all"`
+}
+
+func (a *API) discoverModels(w http.ResponseWriter, r *http.Request) {
+	if a.ModelSync == nil {
+		writeErr(w, 503, "model discovery not available")
+		return
+	}
+	var req discoverReq
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if req.All || req.EndpointID == nil {
+		results, err := a.ModelSync.DiscoverAll(r.Context())
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if results == nil {
+			results = []modelsync.DiscoverResult{}
+		}
+		ok := 0
+		for _, x := range results {
+			if x.Error == "" {
+				ok++
+			}
+		}
+		writeJSON(w, 200, map[string]any{"results": results, "endpoints_ok": ok, "endpoints_total": len(results)})
+		return
+	}
+	res, err := a.ModelSync.DiscoverEndpoint(r.Context(), *req.EndpointID)
+	if err != nil {
+		// still return partial result with error for UI
+		if res != nil {
+			writeJSON(w, 200, map[string]any{"results": []any{res}, "endpoints_ok": 0, "endpoints_total": 1})
+			return
+		}
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"results": []any{res}, "endpoints_ok": 1, "endpoints_total": 1})
+}
+
+func (a *API) listModelMaps(w http.ResponseWriter, r *http.Request) {
+	items, err := a.Store.ListModelMaps(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.ModelMap{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
+type modelMapCreateReq struct {
+	ClientModel string `json:"client_model"`
+	TargetModel string `json:"target_model"`
+	EndpointID  int64  `json:"endpoint_id"`
+	Note        string `json:"note"`
+}
+
+func (a *API) createModelMap(w http.ResponseWriter, r *http.Request) {
+	var req modelMapCreateReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	m, err := a.Store.CreateModelMap(r.Context(), req.ClientModel, req.TargetModel, req.EndpointID, req.Note)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, m)
+}
+
+type modelMapPatchReq struct {
+	TargetModel *string `json:"target_model"`
+	EndpointID  *int64  `json:"endpoint_id"`
+	Enabled     *bool   `json:"enabled"`
+	Note        *string `json:"note"`
+}
+
+func (a *API) patchModelMap(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	var req modelMapPatchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	if err := a.Store.UpdateModelMap(r.Context(), id, req.TargetModel, req.EndpointID, req.Enabled, req.Note); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	m, err := a.Store.GetModelMap(r.Context(), id)
+	if err != nil || m == nil {
+		writeErr(w, 404, "not found")
+		return
+	}
+	writeJSON(w, 200, m)
+}
+
+func (a *API) deleteModelMap(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	if err := a.Store.DeleteModelMap(r.Context(), id); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

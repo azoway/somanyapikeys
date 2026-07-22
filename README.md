@@ -18,6 +18,8 @@ OpenAI 兼容 API 中转站：多端点 Key 池、优先级调度、自动换 Ke
 - **可选自动禁用**：失效或耗尽的 Key 自动 `enabled=false`
 - **请求日志 / 调度日志**：追溯每次客户端请求与选 Key 过程
 - **日志自动清理**：可配置保留条数与清理间隔，防止 SQLite 无限膨胀（默认开启）
+- **模型探测**：对端点 `GET /models` 拉取并缓存上游支持的模型列表
+- **模型映射**：客户端 `model` 可按全局或端点规则改写为上游真实 model id
 - **批量管理**：导入 / 导出 / 筛选 / 批量启停删除
 - **Web 管理台**：深色运维控制台
 
@@ -104,11 +106,26 @@ Web「设置」页可运行时改开关 / 间隔 / 保留条数，并支持立�
 | PATCH | `/admin/api/keys/{id}` | 改 `enabled` / `priority` / `endpoint_id` / `label` |
 | GET | `/admin/api/keys/export` | 导出纯文本 |
 | POST | `/admin/api/keys/batch` | `enable` / `disable` / `delete` |
-| POST | `/admin/api/probe` | `{"all":true}` 或 `{"ids":[1,2]}` |
+| POST | `/admin/api/probe` | `{"all":true}` 或 `{"ids":[1,2]}` 批量状态探测 |
+| POST | `/admin/api/keys/{id}/test` | 单 Key 对话探测：`{"model","message","max_tokens"}`，返回上游回复 |
 | GET/PUT | `/admin/api/settings` | 探测 / 日志清理开关、频率、保留条数 |
 | POST | `/admin/api/logs/cleanup` | 立即执行一次日志清理 |
+| GET | `/admin/api/models` | 已缓存的上游模型（`endpoint_id` 可选） |
+| POST | `/admin/api/models/discover` | `{"all":true}` 或 `{"endpoint_id":1}` 探测 `/models` |
+| GET/POST | `/admin/api/model-maps` | 模型映射列表 / 创建 |
+| PATCH/DELETE | `/admin/api/model-maps/{id}` | 更新 / 删除映射 |
 | GET | `/admin/api/logs/requests` | 请求日志 |
 | GET | `/admin/api/logs/schedule` | 调度日志 |
+
+### 模型映射
+
+客户端请求 body 中的 `model` 在转发前按规则改写：
+
+1. 优先匹配 **端点级** 映射（`endpoint_id` = Key 所属端点）
+2. 否则匹配 **全局** 映射（`endpoint_id` = 0）
+3. 无映射则原样转发
+
+请求日志保留客户端原始 model；调度日志在改写时写入 `model A → B`。
 
 ## 切换逻辑
 

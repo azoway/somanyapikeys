@@ -176,6 +176,151 @@ func (w *Worker) runKeys(ctx context.Context, keys []store.APIKey) (*RunResult, 
 	return res, nil
 }
 
+// ChatTestOpts configures a single-key interactive chat probe.
+type ChatTestOpts struct {
+	Model     string
+	Message   string
+	MaxTokens int
+	// UpdateStatus when true writes probe result into key pool status (default true for API callers).
+	UpdateStatus bool
+}
+
+// ChatTestResult is the detailed outcome of one chat probe for UI display.
+type ChatTestResult struct {
+	KeyID        int64  `json:"key_id"`
+	KeyPrefix    string `json:"key_prefix"`
+	EndpointID   int64  `json:"endpoint_id"`
+	EndpointURL  string `json:"endpoint_url"`
+	Model        string `json:"model"`
+	Message      string `json:"message"`
+	MaxTokens    int    `json:"max_tokens"`
+	OK           bool   `json:"ok"`
+	Status       string `json:"status"` // key status classification
+	StatusCode   int    `json:"status_code"`
+	LatencyMs    int64  `json:"latency_ms"`
+	Content      string `json:"content,omitempty"` // assistant reply when available
+	ErrorMessage string `json:"error_message,omitempty"`
+	ResponseBody string `json:"response_body,omitempty"` // truncated raw upstream body
+	ResponseModel string `json:"response_model,omitempty"`
+}
+
+// ChatTest runs one chat/completions against a specific key and returns the upstream response.
+// Independent of batch probe running lock so UI can test while background probe runs.
+func (w *Worker) ChatTest(ctx context.Context, keyID int64, opts ChatTestOpts) (*ChatTestResult, error) {
+	keys, err := w.Store.ListByIDs(ctx, []int64{keyID})
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("key not found")
+	}
+	k := keys[0]
+
+	model := strings.TrimSpace(opts.Model)
+	if model == "" {
+		model = strings.TrimSpace(w.ProbeModel)
+	}
+	if model == "" {
+		model = DefaultProbeModel
+	}
+	msg := strings.TrimSpace(opts.Message)
+	if msg == "" {
+		msg = "ping"
+	}
+	maxTok := opts.MaxTokens
+	if maxTok <= 0 {
+		maxTok = 64
+	}
+	if maxTok > 2048 {
+		maxTok = 2048
+	}
+
+	base := strings.TrimRight(k.EndpointURL, "/")
+	if base == "" {
+		base = strings.TrimRight(w.DefaultBase, "/")
+	}
+
+	out := &ChatTestResult{
+		KeyID:       k.ID,
+		KeyPrefix:   k.KeyPrefix,
+		EndpointID:  k.EndpointID,
+		EndpointURL: base,
+		Model:       model,
+		Message:     msg,
+		MaxTokens:   maxTok,
+	}
+
+	timeout := w.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	// interactive tests may need slightly longer for real replies
+	if timeout < 45*time.Second {
+		timeout = 45 * time.Second
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	payload, _ := json.Marshal(map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "user", "content": msg},
+		},
+		"max_tokens": maxTok,
+		"stream":     false,
+	})
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		out.OK = false
+		out.Status = store.StatusError
+		out.ErrorMessage = err.Error()
+		return out, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+k.Key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "somanyapikeys-probe-chat/1.0")
+
+	client := w.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	start := time.Now()
+	resp, err := client.Do(req)
+	out.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		out.OK = false
+		out.Status = store.StatusError
+		out.ErrorMessage = err.Error()
+		if opts.UpdateStatus {
+			_ = w.Pool.RecordProbe(ctx, k.ID, keypool.ClassifyResult{
+				Status: store.StatusError, Message: err.Error(), Retryable: true,
+			}, false)
+		}
+		return out, nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	out.StatusCode = resp.StatusCode
+	out.ResponseBody = truncate(string(body), 4000)
+	out.Content = extractAssistantContent(body)
+	out.ResponseModel = extractResponseModel(body)
+
+	ok, cr := InterpretProbeResponse(resp.StatusCode, string(body))
+	out.OK = ok
+	out.Status = cr.Status
+	if cr.Message != "" {
+		out.ErrorMessage = cr.Message
+	} else if !ok {
+		out.ErrorMessage = truncate(string(body), 400)
+	}
+
+	if opts.UpdateStatus {
+		_ = w.Pool.RecordProbe(ctx, k.ID, cr, ok)
+	}
+	return out, nil
+}
+
 // probeOne validates a key with a minimal chat completion request.
 //
 // IMPORTANT: NVIDIA (and some OpenAI-compatible gateways) serve GET /v1/models
@@ -227,6 +372,37 @@ func (w *Worker) probeOne(ctx context.Context, k store.APIKey) (bool, keypool.Cl
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return InterpretProbeResponse(resp.StatusCode, string(body))
+}
+
+func extractAssistantContent(body []byte) string {
+	var m struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Text string `json:"text"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return ""
+	}
+	if len(m.Choices) == 0 {
+		return ""
+	}
+	if c := strings.TrimSpace(m.Choices[0].Message.Content); c != "" {
+		return c
+	}
+	return strings.TrimSpace(m.Choices[0].Text)
+}
+
+func extractResponseModel(body []byte) string {
+	var m struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return ""
+	}
+	return m.Model
 }
 
 // InterpretProbeResponse decides whether a probe HTTP response means the key is usable.

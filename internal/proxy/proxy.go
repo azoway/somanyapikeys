@@ -50,7 +50,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = r.Body.Close()
 
 	stream := wantsStream(body, r)
-	model := extractModel(body)
+	clientModel := extractModel(body)
 	max := h.MaxSwitch
 	if max < 1 {
 		max = 1
@@ -60,7 +60,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RequestID: reqID,
 		Method:    r.Method,
 		Path:      path,
-		Model:     model,
+		Model:     clientModel,
 		Stream:    stream,
 		ClientIP:  clientIP(r),
 		CreatedAt: time.Now().UTC(),
@@ -102,6 +102,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			base = strings.TrimRight(h.DefaultUpstream, "/")
 		}
 
+		// Apply model mapping for this key's endpoint (endpoint-scoped > global).
+		fwdBody := body
+		mappedModel := clientModel
+		if clientModel != "" {
+			if target, err := h.Store.ResolveModelMap(r.Context(), clientModel, key.EndpointID); err == nil && target != "" && target != clientModel {
+				if rewritten, ok := rewriteModelInBody(body, target); ok {
+					fwdBody = rewritten
+					mappedModel = target
+				}
+			}
+		}
+
+		schedMsg := ""
+		if mappedModel != "" && mappedModel != clientModel {
+			schedMsg = "model " + clientModel + " → " + mappedModel
+		}
 		_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
 			RequestID:   reqID,
 			Attempt:     attempts,
@@ -111,11 +127,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			EndpointURL: base,
 			Priority:    key.Priority,
 			Action:      "selected",
+			Message:     schedMsg,
 			CreatedAt:   time.Now().UTC(),
 		})
 
 		attemptStart := time.Now()
-		status, respBody, hdr, err := h.forward(r.Context(), r, path, body, base, key.Key, stream, w)
+		status, respBody, hdr, err := h.forward(r.Context(), r, path, fwdBody, base, key.Key, stream, w)
 		lat := time.Since(attemptStart).Milliseconds()
 
 		if err != nil {
@@ -406,6 +423,23 @@ func extractModel(body []byte) string {
 		return v
 	}
 	return ""
+}
+
+// rewriteModelInBody sets JSON "model" to target and returns the new body.
+func rewriteModelInBody(body []byte, target string) ([]byte, bool) {
+	if len(body) == 0 || strings.TrimSpace(target) == "" {
+		return body, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body, false
+	}
+	m["model"] = target
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
 }
 
 func clientIP(r *http.Request) string {

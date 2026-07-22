@@ -142,3 +142,29 @@ type LogFilter struct {
 	Offset    int
 	Limit     int
 }
+
+// DiscoveredModel is one model id reported by an upstream GET /models.
+type DiscoveredModel struct {
+	ID            int64     `json:"id"`
+	EndpointID    int64     `json:"endpoint_id"`
+	EndpointName  string    `json:"endpoint_name,omitempty"`
+	EndpointURL   string    `json:"endpoint_url,omitempty"`
+	ModelID       string    `json:"model_id"`
+	OwnedBy       string    `json:"owned_by,omitempty"`
+	Object        string    `json:"object,omitempty"`
+	DiscoveredAt  time.Time `json:"discovered_at"`
+}
+
+// ModelMap rewrites client-facing model names to upstream model ids.
+// EndpointID 0 means apply for all endpoints; non-zero scopes the rule.
+type ModelMap struct {
+	ID           int64     `json:"id"`
+	ClientModel  string    `json:"client_model"`
+	TargetModel  string    `json:"target_model"`
+	EndpointID   int64     `json:"endpoint_id"` // 0 = global
+	EndpointName string    `json:"endpoint_name,omitempty"`
+	Enabled      bool      `json:"enabled"`
+	Note         string    `json:"note,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}

@@ -8,6 +8,54 @@ import (
 	"time"
 )
 
+func TestModelMapResolve(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	eps, _ := st.ListEndpoints(ctx)
+	epID := eps[0].ID
+
+	if _, err := st.CreateModelMap(ctx, "gpt-4o", "meta/llama-3.1-8b-instruct", 0, "global"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateModelMap(ctx, "gpt-4o", "google/gemma", epID, "scoped"); err != nil {
+		t.Fatal(err)
+	}
+
+	// endpoint-scoped wins
+	got, err := st.ResolveModelMap(ctx, "gpt-4o", epID)
+	if err != nil || got != "google/gemma" {
+		t.Fatalf("scoped got=%q err=%v", got, err)
+	}
+	// other endpoint falls back to global
+	got, err = st.ResolveModelMap(ctx, "gpt-4o", epID+99)
+	if err != nil || got != "meta/llama-3.1-8b-instruct" {
+		t.Fatalf("global fallback got=%q err=%v", got, err)
+	}
+	// unmapped
+	got, err = st.ResolveModelMap(ctx, "unknown", epID)
+	if err != nil || got != "" {
+		t.Fatalf("unmapped got=%q", got)
+	}
+
+	models := []DiscoveredModel{{ModelID: "a"}, {ModelID: "b"}, {ModelID: ""}}
+	if err := st.ReplaceDiscoveredModels(ctx, epID, models); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListDiscoveredModels(ctx, epID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("discovered=%d", len(list))
+	}
+}
+
 func TestTrimLogs(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(filepath.Join(dir, "t.db"))

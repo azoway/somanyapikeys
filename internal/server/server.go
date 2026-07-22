@@ -14,6 +14,7 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
 	"github.com/azaslaq/somanyapikeys/internal/logclean"
+	"github.com/azaslaq/somanyapikeys/internal/modelsync"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/proxy"
 	"github.com/azaslaq/somanyapikeys/internal/store"
@@ -25,6 +26,7 @@ type Options struct {
 	Pool      *keypool.Pool
 	Probe     *probe.Worker
 	LogClean  *logclean.Worker
+	ModelSync *modelsync.Discoverer
 	WebFS     fs.FS
 	Log       *slog.Logger
 }
@@ -53,11 +55,12 @@ func New(opts Options) http.Handler {
 
 	// Admin API
 	api := &admin.API{
-		Store:    opts.Store,
-		Pool:     opts.Pool,
-		Probe:    opts.Probe,
-		LogClean: opts.LogClean,
-		Config:   opts.Config,
+		Store:     opts.Store,
+		Pool:      opts.Pool,
+		Probe:     opts.Probe,
+		LogClean:  opts.LogClean,
+		ModelSync: opts.ModelSync,
+		Config:    opts.Config,
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
