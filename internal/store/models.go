@@ -102,7 +102,8 @@ type RequestLog struct {
 	RequestID      string    `json:"request_id"`
 	Method         string    `json:"method"`
 	Path           string    `json:"path"`
-	Model          string    `json:"model,omitempty"`
+	Model          string    `json:"model,omitempty"`          // client-facing model
+	MappedModel    string    `json:"mapped_model,omitempty"`   // upstream model after mapping
 	Stream         bool      `json:"stream"`
 	StatusCode     int       `json:"status_code"`
 	LatencyMs      int64     `json:"latency_ms"`

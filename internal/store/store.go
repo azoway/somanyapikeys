@@ -19,9 +19,16 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
+	// Data dir: owner-only (best-effort; ignore on unsupported FS).
+	_ = os.Chmod(dir, 0o700)
+
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
@@ -33,7 +40,31 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// DB + WAL sidecars + credentials: 0600 so local multi-user hosts cannot read secrets.
+	RestrictDataFiles(path)
 	return s, nil
+}
+
+// RestrictDataFiles chmods SQLite files, credentials, and encryption secret under the DB directory to 0600.
+// Safe to call repeatedly (e.g. after bootstrap writes credentials.txt).
+func RestrictDataFiles(dbPath string) {
+	restrictFileMode(dbPath, 0o600)
+	restrictFileMode(dbPath+"-wal", 0o600)
+	restrictFileMode(dbPath+"-shm", 0o600)
+	dir := filepath.Dir(dbPath)
+	if dir == "" {
+		dir = "."
+	}
+	restrictFileMode(filepath.Join(dir, "credentials.txt"), 0o600)
+	restrictFileMode(filepath.Join(dir, KeyEncryptionSecretFile), 0o600)
+}
+
+func restrictFileMode(path string, mode os.FileMode) {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return
+	}
+	_ = os.Chmod(path, mode)
 }
 
 func (s *Store) Close() error {
@@ -55,6 +86,7 @@ CREATE TABLE IF NOT EXISTS endpoints (
 CREATE TABLE IF NOT EXISTS api_keys (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key_value TEXT NOT NULL UNIQUE,
+  key_hash TEXT NOT NULL DEFAULT '',
   key_prefix TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '',
   endpoint_id INTEGER NOT NULL DEFAULT 1,
@@ -77,6 +109,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
   method TEXT NOT NULL DEFAULT '',
   path TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
+  mapped_model TEXT NOT NULL DEFAULT '',
   stream INTEGER NOT NULL DEFAULT 0,
   status_code INTEGER NOT NULL DEFAULT 0,
   latency_ms INTEGER NOT NULL DEFAULT 0,
@@ -161,11 +194,14 @@ CREATE INDEX IF NOT EXISTS idx_model_maps_client ON model_maps(client_model);
 	if _, err := s.db.Exec(indexes); err != nil {
 		return err
 	}
+	if err := s.EnsureAccessKeysSchema(); err != nil {
+		return err
+	}
 	return s.seedDefaultEndpoint()
 }
 
 func (s *Store) ensureColumns() error {
-	// Upgrade older DBs that lack endpoint_id / priority
+	// Upgrade older DBs that lack endpoint_id / priority / key_hash
 	cols, err := s.tableColumns("api_keys")
 	if err != nil {
 		return err
@@ -177,6 +213,41 @@ func (s *Store) ensureColumns() error {
 	}
 	if !cols["priority"] {
 		if _, err := s.db.Exec(`ALTER TABLE api_keys ADD COLUMN priority INTEGER NOT NULL DEFAULT 100`); err != nil {
+			return err
+		}
+	}
+	if !cols["key_hash"] {
+		if _, err := s.db.Exec(`ALTER TABLE api_keys ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	// Backfill hashes for plaintext rows (encrypted rows without hash need re-import).
+	rows, err := s.db.Query(`SELECT id, key_value FROM api_keys WHERE key_hash = '' OR key_hash IS NULL`)
+	if err == nil {
+		type pair struct{ id int64; val string }
+		var todo []pair
+		for rows.Next() {
+			var p pair
+			if rows.Scan(&p.id, &p.val) == nil {
+				todo = append(todo, p)
+			}
+		}
+		rows.Close()
+		for _, p := range todo {
+			plain, err := OpenKey(p.val)
+			if err != nil {
+				continue
+			}
+			_, _ = s.db.Exec(`UPDATE api_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id)
+		}
+	}
+	_, _ = s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash) WHERE key_hash != ''`)
+	logCols, err := s.tableColumns("request_logs")
+	if err != nil {
+		return err
+	}
+	if !logCols["mapped_model"] {
+		if _, err := s.db.Exec(`ALTER TABLE request_logs ADD COLUMN mapped_model TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -253,6 +324,9 @@ func NormalizeBaseURL(raw string) (string, error) {
 	return u, nil
 }
 
+// AllowPrivateEndpoints controls SSRF checks for custom endpoints (default false).
+var AllowPrivateEndpoints bool
+
 /* ── Endpoints ── */
 
 func (s *Store) ListEndpoints(ctx context.Context) ([]Endpoint, error) {
@@ -293,7 +367,7 @@ FROM endpoints WHERE id = ?`, id)
 }
 
 func (s *Store) CreateEndpoint(ctx context.Context, name, baseURL string) (*Endpoint, error) {
-	base, err := NormalizeBaseURL(baseURL)
+	base, err := ValidateEndpointURL(baseURL, AllowPrivateEndpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -432,8 +506,8 @@ func (s *Store) ImportKeys(ctx context.Context, opts ImportOpts) (*ImportResult,
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO api_keys (key_value, key_prefix, label, endpoint_id, priority, enabled, status, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, 1, 'unknown', ?, ?)
+INSERT INTO api_keys (key_value, key_hash, key_prefix, label, endpoint_id, priority, enabled, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, 1, 'unknown', ?, ?)
 ON CONFLICT(key_value) DO NOTHING`)
 	if err != nil {
 		return nil, err
@@ -461,7 +535,22 @@ ON CONFLICT(key_value) DO NOTHING`)
 			continue
 		}
 		seen[k] = struct{}{}
-		r, err := stmt.ExecContext(ctx, k, KeyPrefix(k), opts.Label, epID, prio, ts, ts)
+		stored, err := SealKey(k)
+		if err != nil {
+			res.Invalid++
+			if len(res.Errors) < 20 {
+				res.Errors = append(res.Errors, "encrypt: "+err.Error())
+			}
+			continue
+		}
+		hash := HashKey(k)
+		// Dedup via key_hash (works with encrypted key_value)
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_keys WHERE key_hash = ?`, hash).Scan(&exists); err == nil && exists > 0 {
+			res.Skipped++
+			continue
+		}
+		r, err := stmt.ExecContext(ctx, stored, hash, KeyPrefix(k), opts.Label, epID, prio, ts, ts)
 		if err != nil {
 			res.Invalid++
 			if len(res.Errors) < 20 {
@@ -593,7 +682,11 @@ func (s *Store) ExportKeys(ctx context.Context, onlyEnabled bool) ([]string, err
 		if err := rows.Scan(&k); err != nil {
 			return nil, err
 		}
-		keys = append(keys, k)
+		plain, err := OpenKey(k)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, plain)
 	}
 	return keys, rows.Err()
 }
@@ -727,14 +820,47 @@ func (s *Store) UpdateLabel(ctx context.Context, id int64, label string) error {
 }
 
 // PickCandidates returns enabled keys not in cooldown, ordered by priority then health.
+// If clientModel is non-empty, keys on endpoints that advertise the model (or a map target)
+// are preferred; others remain eligible as fallback.
 func (s *Store) PickCandidates(ctx context.Context, limit int) ([]APIKey, error) {
+	return s.PickCandidatesForModel(ctx, limit, "")
+}
+
+// PickCandidatesForModel prefers endpoints that can serve clientModel (via discovery or maps).
+func (s *Store) PickCandidatesForModel(ctx context.Context, limit int, clientModel string) ([]APIKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 {
 		limit = 20
 	}
 	now := fmtTime(nowUTC())
-	rows, err := s.db.QueryContext(ctx, `
+	clientModel = strings.TrimSpace(clientModel)
+
+	// Prefer endpoints that have the model when we have discovery data.
+	orderExtra := ""
+	args := []any{now}
+	if clientModel != "" {
+		// Match: discovered model_id == client OR any map for this client on that endpoint / global with discovered target.
+		orderExtra = `,
+  CASE WHEN EXISTS (
+    SELECT 1 FROM discovered_models dm WHERE dm.endpoint_id = k.endpoint_id AND dm.model_id = ?
+  ) THEN 0
+  WHEN EXISTS (
+    SELECT 1 FROM model_maps mm
+    WHERE mm.enabled = 1 AND mm.client_model = ?
+      AND (mm.endpoint_id = 0 OR mm.endpoint_id = k.endpoint_id)
+      AND (
+        EXISTS (SELECT 1 FROM discovered_models dm2 WHERE dm2.endpoint_id = k.endpoint_id AND dm2.model_id = mm.target_model)
+        OR NOT EXISTS (SELECT 1 FROM discovered_models dm3 WHERE dm3.endpoint_id = k.endpoint_id)
+      )
+  ) THEN 0
+  WHEN NOT EXISTS (SELECT 1 FROM discovered_models dm4 WHERE dm4.endpoint_id = k.endpoint_id) THEN 1
+  ELSE 2 END`
+		args = append(args, clientModel, clientModel)
+	}
+	args = append(args, limit)
+
+	q := `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
        k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
@@ -745,12 +871,13 @@ WHERE k.enabled = 1
   AND (k.cooldown_until IS NULL OR k.cooldown_until < ?)
   AND k.status NOT IN ('invalid', 'exhausted')
 ORDER BY
-  k.priority DESC,
+  k.priority DESC` + orderExtra + `,
   CASE k.status WHEN 'valid' THEN 0 WHEN 'unknown' THEN 1 WHEN 'rate_limited' THEN 2 WHEN 'error' THEN 3 ELSE 4 END,
   k.success_count DESC,
   k.fail_count ASC,
   k.id ASC
-LIMIT ?`, now, limit)
+LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -976,10 +1103,10 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO request_logs (
-  request_id, method, path, model, stream, status_code, latency_ms,
+  request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
   key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.RequestID, l.Method, l.Path, l.Model, stream, l.StatusCode, l.LatencyMs,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.RequestID, l.Method, l.Path, l.Model, l.MappedModel, stream, l.StatusCode, l.LatencyMs,
 		l.KeyID, l.KeyPrefix, l.EndpointID, l.EndpointURL, l.Attempts, success, l.ErrorMessage, l.ClientIP, ts)
 	return err
 }
@@ -1037,7 +1164,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, f LogFilter) ([]RequestLog,
 	}
 	args2 := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, request_id, method, path, model, stream, status_code, latency_ms,
+SELECT id, request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
        key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip, created_at
 FROM request_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
@@ -1349,6 +1476,187 @@ VALUES (?, ?, ?, 1, ?, ?, ?)`, clientModel, targetModel, endpointID, note, ts, t
 	return s.getModelMapUnlocked(ctx, id)
 }
 
+
+// ModelMapImportItem is one row for batch map import.
+type ModelMapImportItem struct {
+	ClientModel string `json:"client_model"`
+	TargetModel string `json:"target_model"`
+	EndpointID  int64  `json:"endpoint_id"`
+	Note        string `json:"note"`
+}
+
+// ModelMapImportResult summarizes batch upsert.
+type ModelMapImportResult struct {
+	Inserted int      `json:"inserted"`
+	Updated  int      `json:"updated"`
+	Skipped  int      `json:"skipped"`
+	Invalid  int      `json:"invalid"`
+	Errors   []string `json:"errors,omitempty"`
+}
+
+// ImportModelMaps upserts mappings (ON CONFLICT client_model+endpoint_id).
+func (s *Store) ImportModelMaps(ctx context.Context, items []ModelMapImportItem) (*ModelMapImportResult, error) {
+	res := &ModelMapImportResult{}
+	if len(items) == 0 {
+		return res, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	ts := fmtTime(nowUTC())
+	for _, it := range items {
+		cm := strings.TrimSpace(it.ClientModel)
+		tm := strings.TrimSpace(it.TargetModel)
+		note := strings.TrimSpace(it.Note)
+		ep := it.EndpointID
+		if ep < 0 {
+			ep = 0
+		}
+		if cm == "" || tm == "" {
+			res.Invalid++
+			if len(res.Errors) < 20 {
+				res.Errors = append(res.Errors, "client_model and target_model required")
+			}
+			continue
+		}
+		if ep > 0 {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM endpoints WHERE id = ?`, ep).Scan(&n); err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				res.Invalid++
+				if len(res.Errors) < 20 {
+					res.Errors = append(res.Errors, fmt.Sprintf("endpoint %d not found for %s", ep, cm))
+				}
+				continue
+			}
+		}
+		// try update existing
+		r, err := tx.ExecContext(ctx, `
+UPDATE model_maps SET target_model = ?, note = ?, enabled = 1, updated_at = ?
+WHERE client_model = ? AND endpoint_id = ?`, tm, note, ts, cm, ep)
+		if err != nil {
+			res.Invalid++
+			if len(res.Errors) < 20 {
+				res.Errors = append(res.Errors, err.Error())
+			}
+			continue
+		}
+		n, _ := r.RowsAffected()
+		if n > 0 {
+			res.Updated++
+			continue
+		}
+		_, err = tx.ExecContext(ctx, `
+INSERT INTO model_maps (client_model, target_model, endpoint_id, enabled, note, created_at, updated_at)
+VALUES (?, ?, ?, 1, ?, ?, ?)`, cm, tm, ep, note, ts, ts)
+		if err != nil {
+			res.Invalid++
+			if len(res.Errors) < 20 {
+				res.Errors = append(res.Errors, err.Error())
+			}
+			continue
+		}
+		res.Inserted++
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// GatewayModel is a client-facing model entry for GET /v1/models aggregation.
+type GatewayModel struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	OwnedBy string `json:"owned_by"`
+	// Source is "map" or "discovered"
+	Source string `json:"source,omitempty"`
+}
+
+// ListGatewayModels returns unique client-facing model ids from maps + discovered models.
+func (s *Store) ListGatewayModels(ctx context.Context) ([]GatewayModel, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := map[string]GatewayModel{}
+
+	// Enabled maps: expose client_model as the public id
+	rows, err := s.db.QueryContext(ctx, `
+SELECT client_model FROM model_maps WHERE enabled = 1 ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = GatewayModel{ID: id, Object: "model", OwnedBy: "gateway", Source: "map"}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Discovered models from enabled endpoints
+	rows, err = s.db.QueryContext(ctx, `
+SELECT DISTINCT dm.model_id, COALESCE(dm.owned_by,'')
+FROM discovered_models dm
+JOIN endpoints e ON e.id = dm.endpoint_id
+WHERE e.enabled = 1
+ORDER BY dm.model_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, owned string
+		if err := rows.Scan(&id, &owned); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			if owned == "" {
+				owned = "upstream"
+			}
+			seen[id] = GatewayModel{ID: id, Object: "model", OwnedBy: owned, Source: "discovered"}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]GatewayModel, 0, len(seen))
+	for _, m := range seen {
+		out = append(out, m)
+	}
+	// stable-ish: sort by id
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].ID < out[i].ID {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) getModelMapUnlocked(ctx context.Context, id int64) (*ModelMap, error) {
 	// caller may hold write lock; use direct query without re-locking
 	row := s.db.QueryRowContext(ctx, `
@@ -1566,6 +1874,11 @@ func scanKey(row scannable) (APIKey, error) {
 	if err != nil {
 		return k, err
 	}
+	if plain, err := OpenKey(k.Key); err != nil {
+		return k, err
+	} else {
+		k.Key = plain
+	}
 	k.Enabled = enabled == 1
 	k.LastUsedAt = parseTimePtr(lastUsed)
 	k.LastProbedAt = parseTimePtr(lastProbed)
@@ -1585,7 +1898,7 @@ func scanRequestLog(row scannable) (RequestLog, error) {
 	var keyID, epID sql.NullInt64
 	var created sql.NullString
 	err := row.Scan(
-		&l.ID, &l.RequestID, &l.Method, &l.Path, &l.Model, &stream, &l.StatusCode, &l.LatencyMs,
+		&l.ID, &l.RequestID, &l.Method, &l.Path, &l.Model, &l.MappedModel, &stream, &l.StatusCode, &l.LatencyMs,
 		&keyID, &l.KeyPrefix, &epID, &l.EndpointURL, &l.Attempts, &success, &l.ErrorMessage, &l.ClientIP, &created,
 	)
 	if err != nil {

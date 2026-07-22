@@ -41,6 +41,12 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/api/logs/cleanup", a.runLogCleanup)
 	mux.HandleFunc("GET /admin/api/config", a.publicConfig)
 
+	// Client access keys (call /v1) — not upstream pool keys
+	mux.HandleFunc("GET /admin/api/access-keys", a.listAccessKeys)
+	mux.HandleFunc("POST /admin/api/access-keys", a.createAccessKey)
+	mux.HandleFunc("PATCH /admin/api/access-keys/{id}", a.patchAccessKey)
+	mux.HandleFunc("DELETE /admin/api/access-keys/{id}", a.deleteAccessKey)
+
 	mux.HandleFunc("GET /admin/api/endpoints", a.listEndpoints)
 	mux.HandleFunc("POST /admin/api/endpoints", a.createEndpoint)
 	mux.HandleFunc("PATCH /admin/api/endpoints/{id}", a.patchEndpoint)
@@ -53,6 +59,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/api/models/discover", a.discoverModels)
 	mux.HandleFunc("GET /admin/api/model-maps", a.listModelMaps)
 	mux.HandleFunc("POST /admin/api/model-maps", a.createModelMap)
+	mux.HandleFunc("POST /admin/api/model-maps/import", a.importModelMaps)
 	mux.HandleFunc("PATCH /admin/api/model-maps/{id}", a.patchModelMap)
 	mux.HandleFunc("DELETE /admin/api/model-maps/{id}", a.deleteModelMap)
 }
@@ -62,15 +69,28 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
+	accessN, _ := a.Store.CountAccessKeys(r.Context())
 	out := map[string]any{
-		"upstream":               a.Config.Upstream,
-		"listen":                 a.Config.Listen,
-		"retry_max_key_switches": a.Config.RetryMaxKeySwitches,
-		"rate_limit_cooldown":    a.Config.RateLimitCooldown.String(),
-		"probe_enabled":          a.Probe.Enabled(),
-		"probe_interval":         a.Probe.Interval().String(),
-		"probe_auto_disable":     a.Pool.AutoDisable(),
-		"probe_running":          a.Probe.Running(),
+		"upstream":                a.Config.Upstream,
+		"listen":                  a.Config.Listen,
+		"retry_max_key_switches":  a.Config.RetryMaxKeySwitches,
+		"rate_limit_cooldown":     a.Config.RateLimitCooldown.String(),
+		"probe_enabled":           a.Probe.Enabled(),
+		"probe_interval":          a.Probe.Interval().String(),
+		"probe_auto_disable":      a.Pool.AutoDisable(),
+		"probe_running":           a.Probe.Running(),
+		"key_encryption":          store.EncryptionEnabled(),
+		"async_logs":              a.Config.AsyncLogs,
+		"metrics_enabled":         a.Config.MetricsEnabled,
+		"gateway_rate_limit":      a.Config.GatewayRateLimitPerMin,
+		"allow_private_endpoints": a.Config.AllowPrivateEndpoints,
+		"cors_configured":         len(a.Config.CORSOrigins) > 0,
+		"access_keys_count":       accessN,
+		"legacy_gateway_token":    a.Config.GatewayToken != "",
+		"base_url_hint":           "/v1",
+	}
+	if path, _ := a.Store.GetMeta(r.Context(), store.MetaCredentialsNote); path != "" {
+		out["credentials_file"] = path
 	}
 	if a.LogClean != nil {
 		out["log_cleanup_enabled"] = a.LogClean.Enabled()
@@ -79,6 +99,89 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		out["log_keep_schedule"] = a.LogClean.KeepSchedule()
 	}
 	writeJSON(w, 200, out)
+}
+
+func (a *API) listAccessKeys(w http.ResponseWriter, r *http.Request) {
+	f := store.AccessKeyFilter{}
+	f.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+	f.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+	if e := r.URL.Query().Get("enabled"); e == "true" || e == "1" {
+		v := true
+		f.Enabled = &v
+	} else if e == "false" || e == "0" {
+		v := false
+		f.Enabled = &v
+	}
+	items, total, err := a.Store.ListAccessKeys(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.AccessKey{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total})
+}
+
+type createAccessKeyReq struct {
+	Label string `json:"label"`
+	Key   string `json:"key"` // optional custom secret; empty = auto-generate
+}
+
+func (a *API) createAccessKey(w http.ResponseWriter, r *http.Request) {
+	var req createAccessKeyReq
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	ak, err := a.Store.CreateAccessKey(r.Context(), req.Label, req.Key)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// full key only in this response
+	writeJSON(w, 200, ak)
+}
+
+type patchAccessKeyReq struct {
+	Label   *string `json:"label"`
+	Enabled *bool   `json:"enabled"`
+}
+
+func (a *API) patchAccessKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	var req patchAccessKeyReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	if req.Label != nil {
+		if err := a.Store.UpdateAccessKeyLabel(r.Context(), id, *req.Label); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.Enabled != nil {
+		if err := a.Store.SetAccessKeyEnabled(r.Context(), id, *req.Enabled); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (a *API) deleteAccessKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	if err := a.Store.DeleteAccessKey(r.Context(), id); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {
@@ -663,6 +766,58 @@ func (a *API) createModelMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, m)
+}
+
+type modelMapImportReq struct {
+	// Items for structured import
+	Items []store.ModelMapImportItem `json:"items"`
+	// Or text lines: client_model,target_model[,endpoint_id][,note]
+	Text string `json:"text"`
+}
+
+func (a *API) importModelMaps(w http.ResponseWriter, r *http.Request) {
+	var req modelMapImportReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	items := req.Items
+	if len(items) == 0 && strings.TrimSpace(req.Text) != "" {
+		// CSV lines: do NOT use splitLines (it splits on commas for key paste).
+		raw := strings.ReplaceAll(req.Text, "\r\n", "\n")
+		raw = strings.ReplaceAll(raw, "\r", "\n")
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			parts := strings.Split(line, ",")
+			if len(parts) < 2 {
+				continue
+			}
+			it := store.ModelMapImportItem{
+				ClientModel: strings.TrimSpace(parts[0]),
+				TargetModel: strings.TrimSpace(parts[1]),
+			}
+			if len(parts) >= 3 {
+				if id, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64); err == nil {
+					it.EndpointID = id
+				} else {
+					it.Note = strings.TrimSpace(parts[2])
+				}
+			}
+			if len(parts) >= 4 {
+				it.Note = strings.TrimSpace(strings.Join(parts[3:], ","))
+			}
+			items = append(items, it)
+		}
+	}
+	res, err := a.Store.ImportModelMaps(r.Context(), items)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
 }
 
 type modelMapPatchReq struct {

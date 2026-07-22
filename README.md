@@ -1,54 +1,153 @@
 # somanyapikeys
 
 [![GitHub](https://img.shields.io/badge/GitHub-azoway%2Fsomanyapikeys-181717?logo=github)](https://github.com/azoway/somanyapikeys)
+[![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go)](https://go.dev/)
+[![License](https://img.shields.io/badge/License-see%20LICENSE-lightgrey)](./LICENSE)
 
-OpenAI 兼容 API 中转站：多端点 Key 池、优先级调度、自动换 Key、探测标注、请求/调度日志、Web 管理台。
+OpenAI 兼容 API **中转 / Key 池网关**：多上游端点、优先级调度、失败自动换 Key、探测与模型映射、请求/调度日志，以及中英文 Web 管理台。
 
 仓库：<https://github.com/azoway/somanyapikeys>
 
-系统预置上游：[`https://integrate.api.nvidia.com/v1`](https://integrate.api.nvidia.com/v1)，也可添加任意 OpenAI 兼容自定义端点。
+预置上游示例：[`https://integrate.api.nvidia.com/v1`](https://integrate.api.nvidia.com/v1)。也可添加任意 OpenAI 兼容 `base_url`。
+
+---
+
+## 目录
+
+- [功能](#功能)
+- [概念：三种密钥](#概念三种密钥)
+- [快速开始](#快速开始)
+- [Web 管理台](#web-管理台)
+- [客户端用法](#客户端用法)
+- [Docker](#docker)
+- [反代与 TLS（Caddy 示例）](#反代与-tlscaddy-示例)
+- [环境变量](#环境变量)
+- [数据文件与备份](#数据文件与备份)
+- [管理 API 摘要](#管理-api-摘要)
+- [模型映射](#模型映射)
+- [安全说明](#安全说明)
+- [开发](#开发)
+- [License](#license)
+
+---
 
 ## 功能
 
-- **OpenAI 兼容代理**：`/v1/chat/completions`、`/v1/models` 等原样转发，支持流式 SSE
-- **多 API 端点**：系统预置 NVIDIA；可自定义 OpenAI 兼容 base URL；Key 导入时绑定端点
-- **调度优先级**：Key 可设 0–1000 优先级，越大越优先；同优先级内轮询
-- **Key 池自动切换**：额度用尽、鉴权失败、限流时换 Key 重试（可配置次数）
-- **可选探测**：定时 / 手动探测（频率可配）；用最小 `chat/completions` 校验 Key（**不用** `/models`，因 NVIDIA 对无效 Key 也返回 200）
-- **可选自动禁用**：失效或耗尽的 Key 自动 `enabled=false`
-- **请求日志 / 调度日志**：追溯每次客户端请求与选 Key 过程
-- **日志自动清理**：可配置保留条数与清理间隔，防止 SQLite 无限膨胀（默认开启）
-- **模型探测**：对端点 `GET /models` 拉取并缓存上游支持的模型列表
-- **模型映射**：客户端 `model` 可按全局或端点规则改写为上游真实 model id
-- **批量管理**：导入 / 导出 / 筛选 / 批量启停删除
-- **Web 管理台**：深色运维控制台
+| 能力 | 说明 |
+|------|------|
+| OpenAI 兼容代理 | `/v1/chat/completions`、聚合 `/v1/models` 等，支持流式 SSE |
+| 多 API 端点 | 系统预置 + 自定义 base URL；创建时 SSRF 校验 |
+| Key 池调度 | 优先级 0–1000；额度用尽 / 鉴权失败 / 限流时自动换 Key |
+| 探测 | 定时或手动；用最小 `chat/completions` 真鉴权（**不用**不可靠的 `GET /models` 判活） |
+| 自动禁用 | 可选：失效 / 耗尽 Key 设为 `enabled=false` |
+| 模型探测 + 映射 | 缓存上游模型；客户端 model → 上游 id（全局或按端点）；支持批量导入 |
+| 日志 | 请求日志 + 调度日志；可配置保留条数与自动清理 |
+| 访问密钥 | 客户端调 `/v1` 的凭证，与上游厂商 Key 分离；在**总览**页管理 |
+| 安全默认 | 无 `change-me-*` 弱口令；首次随机生成 Admin / 访问密钥 / 落盘加密密钥 |
+| 落盘加密 | AES-GCM；密钥自动生成或由环境变量指定 |
+| 可观测 | `GET /healthz`、可选 `GET /metrics`（Prometheus）、`/v1` 可选 per-IP 限流 |
+| Web 管理台 | 中 / 英；嵌入二进制，无需单独前端部署 |
+
+---
+
+## 概念：三种密钥
+
+请勿混用：
+
+| 名称 | 用途 | 获取位置 |
+|------|------|----------|
+| **ADMIN_TOKEN**（`sk-admin-…`） | 登录管理台、调用 `/admin/api/*` | 首次生成 → `data/credentials.txt` |
+| **访问密钥**（`sk-gw-…`） | 客户端 `api_key`，请求本站 `/v1` | 总览页，或 credentials 中的 `GATEWAY_ACCESS_KEY` |
+| **上游 Key**（如 `nvapi-…`） | 网关出站调用厂商 API | Key列表 / 导入 |
+
+另外：
+
+| 名称 | 用途 |
+|------|------|
+| **KEY_ENCRYPTION_SECRET**（`sk-enc-…`） | 加密 SQLite 内的密钥材料；**不是** API 调用凭证 |
+
+可选遗留变量 **`GATEWAY_TOKEN`**：若设置且库中尚无访问密钥，会作为首条访问密钥；运行时也可作为 `/v1` 鉴权回退。**推荐**只使用总览页管理的访问密钥。
+
+---
 
 ## 快速开始
 
 ### 本地运行
 
+要求：Go 1.22+（见 `go.mod`）。
+
 ```bash
-export GATEWAY_TOKEN=my-gateway-token
-export ADMIN_TOKEN=my-admin-token
+git clone https://github.com/azoway/somanyapikeys.git
+cd somanyapikeys
+
+# 推荐：不设任何 Token / 加密密钥，首次启动自动生成
+go run ./cmd/server
+# 或
+make run
+```
+
+**首次启动：**
+
+1. 日志只打印 **prefix**（不会把完整密钥打进 journald / Docker 日志）。
+2. 完整密钥写入 **`data/credentials.txt`**（权限 `0600`），例如：
+
+```text
+ADMIN_TOKEN=sk-admin-…
+GATEWAY_ACCESS_KEY=sk-gw-…
+KEY_ENCRYPTION_SECRET=sk-enc-…
+```
+
+3. 落盘加密密钥同时保存在 **`data/key_encryption.secret`**（`0600`），重启时自动加载。
+4. 打开管理台：<http://localhost:8080/> ，用 `ADMIN_TOKEN` 登录。
+5. 在 **Key列表 / 导入** 粘贴上游厂商 Key，绑定端点与优先级。
+6. 客户端使用 `GATEWAY_ACCESS_KEY`（或总览里新建的访问密钥）请求 `/v1`。
+
+也可自行指定强随机密钥（**禁止** `change-me-admin` / `change-me-gateway`，启动会拒绝）：
+
+```bash
+export ADMIN_TOKEN="$(openssl rand -hex 24)"
+# export KEY_ENCRYPTION_SECRET=...   # 可选；不设则自动生成
 go run ./cmd/server
 ```
 
-- 管理台：<http://localhost:8080/>（用 `ADMIN_TOKEN` 登录）
-- 代理：`http://localhost:8080/v1`
+### 常用入口
 
-### Docker
+| 入口 | 地址 |
+|------|------|
+| 管理台 | `http://localhost:8080/` |
+| 代理 base | `http://localhost:8080/v1` |
+| 健康检查 | `GET /healthz` |
+| 指标 | `GET /metrics`（默认开启、**无鉴权**，勿对公网裸露） |
 
-```bash
-export GATEWAY_TOKEN=my-gateway-token
-export ADMIN_TOKEN=my-admin-token
-docker compose up -d --build
-```
+---
+
+## Web 管理台
+
+侧边栏（中文）：
+
+1. **总览** — 池统计 + **访问密钥**（创建 / 启停 / 删除）
+2. **API 端点** — 上游 base URL
+3. **Key列表** — 上游 Key 池、筛选、单 Key 对话探测
+4. **导入** — 批量粘贴上游 Key
+5. **模型** — 已探测模型 + 模型映射
+6. **探测** — 全量 / 策略
+7. **日志** — 请求日志 / 调度日志（页内切换）
+8. **设置** — 探测与日志清理等
+9. **说明** — 简要帮助
+
+支持界面语言中 / 英切换。管理 Token 仅保存在本机浏览器 `localStorage`。
+
+---
 
 ## 客户端用法
 
+从 `data/credentials.txt` 取出 `GATEWAY_ACCESS_KEY`，或在总览页创建访问密钥：
+
 ```bash
+export ACCESS_KEY=sk-gw-…   # 不是上游 nvapi Key
+
 curl http://localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer $GATEWAY_TOKEN" \
+  -H "Authorization: Bearer $ACCESS_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "meta/llama-3.1-8b-instruct",
@@ -63,96 +162,188 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="http://localhost:8080/v1",
-    api_key="my-gateway-token",  # GATEWAY_TOKEN，不是 NVIDIA key
+    api_key="sk-gw-…",  # 访问密钥
 )
+print(client.chat.completions.create(
+    model="meta/llama-3.1-8b-instruct",
+    messages=[{"role": "user", "content": "hello"}],
+))
 ```
+
+---
+
+## Docker
+
+```bash
+docker compose up -d --build
+```
+
+- Token / 加密密钥均可留空：首次启动写入卷内 `data/credentials.txt` 与 `data/key_encryption.secret`。
+- 查看：`docker compose logs -f`（日志仅 prefix）或进入数据卷读 credentials。
+- 需要固定密钥时再设置环境变量 `ADMIN_TOKEN`、`KEY_ENCRYPTION_SECRET` 等（强随机，勿用模板字面量）。
+
+```bash
+docker compose exec gateway cat /app/data/credentials.txt
+```
+
+---
+
+## 反代与 TLS（Caddy 示例）
+
+进程默认**本地 HTTP** 监听（如 `:8080`）。TLS、域名、公网暴露请用 **Caddy / Nginx** 等反代完成。
+
+推荐：
+
+- **公网**：只反代 `/v1`（访问密钥调用）。
+- **管理台** `/` 与 `/admin/api`：仅本机、内网或 VPN / SSH 隧道。
+
+示例（公网仅 API，管理台请另绑内网或本地访问）：
+
+```caddy
+api.example.com {
+    reverse_proxy /v1/* 127.0.0.1:8080
+    # 不要把 /admin 或整站毫无限制地挂到公网
+}
+```
+
+本机开发可直接访问 `http://127.0.0.1:8080/` 使用管理台。
+
+---
 
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `LISTEN` | `:8080` | 监听地址 |
-| `UPSTREAM` | `https://integrate.api.nvidia.com/v1` | 上游 |
-| `GATEWAY_TOKEN` | `change-me-gateway` | 客户端访问令牌 |
-| `ADMIN_TOKEN` | `change-me-admin` | 管理 API / Web 令牌 |
+| `UPSTREAM` | `https://integrate.api.nvidia.com/v1` | 默认上游（系统端点） |
+| `ADMIN_TOKEN` | _(空 → 首次随机生成)_ | 管理台登录；生成 `sk-admin-…` → credentials |
+| `GATEWAY_TOKEN` | _(空)_ | 可选：首条访问密钥 / 遗留 `/v1` 回退；空则生成 `sk-gw-…` |
+| `KEY_ENCRYPTION_SECRET` | _(空 → 首次随机生成)_ | 落盘 AES-GCM；生成 `sk-enc-…` → `key_encryption.secret` + credentials |
 | `DB_PATH` | `./data/gateway.db` | SQLite 路径 |
 | `RETRY_MAX_KEY_SWITCHES` | `5` | 单请求最多换 Key 次数 |
-| `RATE_LIMIT_COOLDOWN` | `60s` | 429 冷却 |
-| `SERVER_ERROR_COOLDOWN` | `10s` | 5xx 冷却 |
-| `INVALID_COOLDOWN` | `24h` | 失效 Key 冷却 |
+| `RATE_LIMIT_COOLDOWN` | `60s` | 上游 429 冷却 |
+| `SERVER_ERROR_COOLDOWN` | `10s` | 上游 5xx 冷却 |
+| `INVALID_COOLDOWN` | `24h` | 判定失效后的冷却 |
 | `PROBE_ENABLED` | `false` | 启动时开启定时探测 |
 | `PROBE_INTERVAL` | `30m` | 探测间隔 |
 | `PROBE_CONCURRENCY` | `10` | 探测并发 |
 | `PROBE_AUTO_DISABLE` | `false` | 失效自动禁用 |
 | `PROBE_TIMEOUT` | `15s` | 单 Key 探测超时 |
-| `PROBE_MODEL` | `meta/llama-3.1-8b-instruct` | 探测用模型（需端点支持） |
-| `LOG_CLEANUP_ENABLED` | `true` | 启动时开启日志自动清理 |
-| `LOG_CLEANUP_INTERVAL` | `1h` | 清理间隔（1m–24h） |
-| `LOG_KEEP_REQUEST` | `5000` | 请求日志最多保留条数 |
-| `LOG_KEEP_SCHEDULE` | `15000` | 调度日志最多保留条数 |
+| `PROBE_MODEL` | `meta/llama-3.1-8b-instruct` | 探测用模型 |
+| `LOG_CLEANUP_ENABLED` | `true` | 日志自动清理 |
+| `LOG_CLEANUP_INTERVAL` | `1h` | 清理间隔 |
+| `LOG_KEEP_REQUEST` | `5000` | 请求日志保留条数 |
+| `LOG_KEEP_SCHEDULE` | `15000` | 调度日志保留条数 |
+| `CORS_ORIGINS` | _(空)_ | 空=不发 CORS；`*`=全部；逗号白名单 |
+| `ALLOW_PRIVATE_ENDPOINTS` | `false` | 允许私有/本地域名端点（SSRF 放宽） |
+| `GATEWAY_RATE_LIMIT_PER_MIN` | `0` | `/v1` 每 IP 每分钟上限，`0`=关闭 |
+| `METRICS_ENABLED` | `true` | 暴露 `GET /metrics` |
+| `ASYNC_LOGS` | `true` | 异步缓冲写入请求/调度日志 |
+| `GLOBAL_UPSTREAM_MAX_CONNS` | `200` | 上游 HTTP 连接池相关上限 |
 
-Web「设置」页可运行时改开关 / 间隔 / 保留条数，并支持立即清理；配置写入 SQLite meta，重启后仍生效。
+完整示例见 [`.env.example`](./.env.example)。
 
-## 管理 API（摘要）
+---
 
-均需 Header：`Authorization: Bearer <ADMIN_TOKEN>` 或 `X-Admin-Token`。
+## 数据文件与备份
+
+`DB_PATH` 所在目录（默认 `./data/`，已在 `.gitignore`）：
+
+| 文件 | 权限 | 说明 |
+|------|------|------|
+| `gateway.db`（及 `-wal` / `-shm`） | `0600` | 业务库；密钥材料可为 `enc:v1:…` 密文 |
+| `credentials.txt` | `0600` | 首次生成的 Admin / 访问密钥 / 加密密钥（**勿提交 Git**） |
+| `key_encryption.secret` | `0600` | 落盘加密密钥；与 DB **分开存放**，重启必需 |
+
+启动时会将目录收紧为 `0700`、上述文件为 `0600`。
+
+**备份**：请同时备份 SQLite 与 `key_encryption.secret`（以及你保存的 `credentials.txt`）。丢失加密密钥将无法解密库内已加密字段。
+
+---
+
+## 管理 API 摘要
+
+均需 Header：`Authorization: Bearer <ADMIN_TOKEN>` 或 `X-Admin-Token: <ADMIN_TOKEN>`。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/admin/api/stats` | 池统计 |
-| GET/POST | `/admin/api/endpoints` | 端点列表 / 添加自定义端点 |
-| GET | `/admin/api/keys` | 列表（`status` / `enabled` / `endpoint_id` / `q`） |
-| POST | `/admin/api/keys/import` | `{"keys","label","endpoint_id","priority"}` |
-| PATCH | `/admin/api/keys/{id}` | 改 `enabled` / `priority` / `endpoint_id` / `label` |
-| GET | `/admin/api/keys/export` | 导出纯文本 |
-| POST | `/admin/api/keys/batch` | `enable` / `disable` / `delete` |
-| POST | `/admin/api/probe` | `{"all":true}` 或 `{"ids":[1,2]}` 批量状态探测 |
-| POST | `/admin/api/keys/{id}/test` | 单 Key 对话探测：`{"model","message","max_tokens"}`，返回上游回复 |
-| GET/PUT | `/admin/api/settings` | 探测 / 日志清理开关、频率、保留条数 |
-| POST | `/admin/api/logs/cleanup` | 立即执行一次日志清理 |
-| GET | `/admin/api/models` | 已缓存的上游模型（`endpoint_id` 可选） |
-| POST | `/admin/api/models/discover` | `{"all":true}` 或 `{"endpoint_id":1}` 探测 `/models` |
-| GET/POST | `/admin/api/model-maps` | 模型映射列表 / 创建 |
+| GET | `/admin/api/config` | 公开运行配置摘要 |
+| GET/POST | `/admin/api/access-keys` | 客户端访问密钥列表 / 创建 |
+| PATCH/DELETE | `/admin/api/access-keys/{id}` | 启停 / 删除访问密钥 |
+| GET/POST | `/admin/api/endpoints` | 端点列表 / 添加 |
+| PATCH/DELETE | `/admin/api/endpoints/{id}` | 更新 / 删除端点 |
+| GET | `/admin/api/keys` | **上游** Key 列表 |
+| POST | `/admin/api/keys/import` | 导入上游 Key |
+| PATCH | `/admin/api/keys/{id}` | 更新 |
+| GET | `/admin/api/keys/export` | 导出明文上游 Key |
+| POST | `/admin/api/keys/batch` | 批量启停 / 删除 |
+| POST | `/admin/api/probe` | 批量状态探测 |
+| POST | `/admin/api/keys/{id}/test` | 单 Key 对话探测 |
+| GET/PUT | `/admin/api/settings` | 运行时设置 |
+| POST | `/admin/api/logs/cleanup` | 立即清理日志 |
+| GET | `/admin/api/models` | 已缓存上游模型 |
+| POST | `/admin/api/models/discover` | 探测上游 `/models` |
+| GET/POST | `/admin/api/model-maps` | 映射列表 / 创建 |
+| POST | `/admin/api/model-maps/import` | 批量导入映射（JSON `items` 或 CSV `text`） |
 | PATCH/DELETE | `/admin/api/model-maps/{id}` | 更新 / 删除映射 |
-| GET | `/admin/api/logs/requests` | 请求日志 |
+| GET | `/admin/api/logs/requests` | 请求日志（含 `mapped_model`） |
 | GET | `/admin/api/logs/schedule` | 调度日志 |
 
-### 模型映射
+---
 
-客户端请求 body 中的 `model` 在转发前按规则改写：
+## 模型映射
 
-1. 优先匹配 **端点级** 映射（`endpoint_id` = Key 所属端点）
-2. 否则匹配 **全局** 映射（`endpoint_id` = 0）
-3. 无映射则原样转发
+解析顺序：
 
-请求日志保留客户端原始 model；调度日志在改写时写入 `model A → B`。
+1. **端点级**映射（匹配当前选用 Key 所属端点）  
+2. 否则 **全局**（`endpoint_id = 0`）  
+3. 无映射则原样转发客户端 `model`
 
-## 切换逻辑
+`GET /v1/models` 聚合：启用中的映射客户端 model + 已探测到的上游 model。
 
-1. 从启用、端点启用、未冷却的 Key 中按 **优先级 DESC** → 状态健康度 → 轮询选取
-2. 每个 Key 使用其绑定端点的 `base_url` 访问上游
-3. 上游返回：
-   - `401/403` → `invalid`（可自动禁用）
-   - `429` → `rate_limited` + 冷却
-   - 配额类文案 → `exhausted`（可自动禁用）
-   - `5xx` → 短冷却后可再试
-4. 可重试则换下一个 Key，直到成功或达到 `RETRY_MAX_KEY_SWITCHES`
-5. **流式**：响应头一旦写出不再换 Key，避免半截双流
-6. 每次请求写入 **请求日志**；每次选 Key / 成功 / 换 Key 写入 **调度日志**
+---
 
 ## 安全说明
 
-- NVIDIA Key 明文存本地 SQLite，请限制主机与 `data/` 目录权限
-- 日志与 Web 列表只展示 Key 前缀
-- 生产环境务必修改默认 `GATEWAY_TOKEN` / `ADMIN_TOKEN`
-- 建议仅内网或反向代理 + TLS 暴露
+- **无默认弱口令**：`change-me-*` 字面量会启动失败；推荐 Token / 加密密钥留空，首次随机生成。
+- **日志脱敏**：FIRST RUN 只打 prefix；完整密钥仅在 `credentials.txt`（`0600`）。
+- **文件权限**：数据目录 `0700`，库与凭证 `0600`（启动自动收紧）。
+- **落盘加密默认开启**：首次生成 `KEY_ENCRYPTION_SECRET`；备份务必包含 `key_encryption.secret`。
+- **部署模型**：默认本地 HTTP；TLS 与公网暴露由 Caddy/Nginx 等处理。公网建议**只暴露 `/v1`**，管理台走内网或隧道。
+- **Admin 失陷风险高**：可 export 全部上游 Key、配置自定义端点（出站带 Key）。请保护好 `ADMIN_TOKEN` 与管理面网络。
+- **CORS** 默认关闭；浏览器跨域时再配置 `CORS_ORIGINS`。
+- **自定义端点** 默认禁止私有/本地域名；仅内网调试时打开 `ALLOW_PRIVATE_ENDPOINTS`。
+- **`/metrics` 无鉴权**：勿对公网裸露；可 `METRICS_ENABLED=false` 或反代限制。
+- 列表与日志只展示 Key **前缀**；`keys/export` 仍返回完整上游 Key。
+
+---
 
 ## 开发
 
 ```bash
 go test ./...
-go build -o bin/somanyapikeys ./cmd/server
+go build -ldflags="-s -w" -o bin/somanyapikeys ./cmd/server
+# 或
+make test
+make build
 ```
+
+主要目录：
+
+```text
+cmd/server/          入口
+internal/admin/      管理 API
+internal/auth/       鉴权
+internal/config/     环境变量
+internal/keypool/    调度
+internal/proxy/      /v1 代理
+internal/probe/      Key 探测
+internal/store/      SQLite、bootstrap、加密、访问密钥
+web/                 嵌入式管理台静态资源
+```
+
+---
 
 ## License
 

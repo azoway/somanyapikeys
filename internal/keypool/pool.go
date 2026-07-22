@@ -36,10 +36,15 @@ func (p *Pool) AutoDisable() bool {
 
 // NextCandidates returns up to n keys ordered by priority (desc), with fair rotation within same priority.
 func (p *Pool) NextCandidates(ctx context.Context, n int) ([]store.APIKey, error) {
+	return p.NextCandidatesForModel(ctx, n, "")
+}
+
+// NextCandidatesForModel prefers keys whose endpoint can serve clientModel (discovery / maps).
+func (p *Pool) NextCandidatesForModel(ctx context.Context, n int, clientModel string) ([]store.APIKey, error) {
 	if n < 1 {
 		n = 5
 	}
-	keys, err := p.store.PickCandidates(ctx, n*4)
+	keys, err := p.store.PickCandidatesForModel(ctx, n*4, clientModel)
 	if err != nil {
 		return nil, err
 	}

@@ -14,9 +14,11 @@ import (
 	"github.com/azaslaq/somanyapikeys/internal/config"
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
 	"github.com/azaslaq/somanyapikeys/internal/logclean"
+	"github.com/azaslaq/somanyapikeys/internal/metrics"
 	"github.com/azaslaq/somanyapikeys/internal/modelsync"
 	"github.com/azaslaq/somanyapikeys/internal/probe"
 	"github.com/azaslaq/somanyapikeys/internal/proxy"
+	"github.com/azaslaq/somanyapikeys/internal/ratelimit"
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
 
@@ -27,6 +29,8 @@ type Options struct {
 	Probe     *probe.Worker
 	LogClean  *logclean.Worker
 	ModelSync *modelsync.Discoverer
+	Logs      proxy.LogSink
+	Metrics   *metrics.Registry
 	WebFS     fs.FS
 	Log       *slog.Logger
 }
@@ -44,12 +48,32 @@ func New(opts Options) http.Handler {
 		HTTPClient:      client,
 		Pool:            opts.Pool,
 		Store:           opts.Store,
+		Logs:            opts.Logs,
+		Metrics:         opts.Metrics,
 		MaxSwitch:       opts.Config.RetryMaxKeySwitches,
 		Log:             log,
 	}
 
-	// OpenAI-compatible proxy
-	proxyHandler := auth.RequireBearer(opts.Config.GatewayToken, ph)
+	// OpenAI-compatible proxy: multi client access keys (+ optional legacy GATEWAY_TOKEN)
+	var proxyHandler http.Handler = auth.RequireBearerMulti(opts.Config.GatewayToken, opts.Store, ph)
+	if lim := ratelimit.NewPerIP(opts.Config.GatewayRateLimitPerMin); lim != nil {
+		inner := proxyHandler
+		m := opts.Metrics
+		proxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := ratelimit.ClientIP(r)
+			if !lim.Allow(ip) {
+				if m != nil {
+					m.IncRateLimited()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"gateway rate limit exceeded","type":"gateway_error","code":"rate_limited"}}`))
+				return
+			}
+			inner.ServeHTTP(w, r)
+		})
+	}
 	mux.Handle("/v1/", proxyHandler)
 	mux.Handle("/v1", proxyHandler)
 
@@ -66,11 +90,23 @@ func New(opts Options) http.Handler {
 	api.Routes(adminMux)
 	mux.Handle("/admin/api/", auth.RequireAdmin(opts.Config.AdminToken, adminMux))
 
+	// Metrics (optional, unauthenticated — bind to private network in production)
+	if opts.Metrics != nil && opts.Config.MetricsEnabled {
+		opts.Metrics.SetEnabled(true)
+		mux.Handle("GET /metrics", opts.Metrics.Handler())
+	}
+
+	// Health (no auth)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
 	// Web UI
 	if opts.WebFS != nil {
 		fileServer := http.FileServer(http.FS(opts.WebFS))
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/admin/api") {
+			if strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/admin/api") || r.URL.Path == "/metrics" || r.URL.Path == "/healthz" {
 				http.NotFound(w, r)
 				return
 			}
@@ -100,7 +136,7 @@ func New(opts Options) http.Handler {
 		})
 	}
 
-	return withMiddleware(mux, log)
+	return withMiddleware(mux, log, opts.Config.CORSOrigins)
 }
 
 func serveIndex(w http.ResponseWriter, fsys fs.FS) {
@@ -114,15 +150,13 @@ func serveIndex(w http.ResponseWriter, fsys fs.FS) {
 	_, _ = w.Write(b)
 }
 
-func withMiddleware(next http.Handler, log *slog.Logger) http.Handler {
+func withMiddleware(next http.Handler, log *slog.Logger, corsOrigins []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := &statusWriter{ResponseWriter: w, status: 200}
-		// CORS for admin UI same-origin usually; allow simple cross-origin for API tools
+		// CORS: empty = none; ["*"] = any; else reflect allowlist
 		if strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/admin/api") {
-			ww.Header().Set("Access-Control-Allow-Origin", "*")
-			ww.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token")
-			ww.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			applyCORS(ww, r, corsOrigins)
 			if r.Method == http.MethodOptions {
 				ww.WriteHeader(204)
 				return
@@ -140,6 +174,33 @@ func withMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 			"ms", time.Since(start).Milliseconds(),
 		)
 	})
+}
+
+func applyCORS(w http.ResponseWriter, r *http.Request, origins []string) {
+	if len(origins) == 0 {
+		return
+	}
+	origin := r.Header.Get("Origin")
+	allow := ""
+	for _, o := range origins {
+		if o == "*" {
+			allow = "*"
+			break
+		}
+		if origin != "" && strings.EqualFold(o, origin) {
+			allow = origin
+			break
+		}
+	}
+	if allow == "" {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", allow)
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	if allow != "*" {
+		w.Header().Set("Vary", "Origin")
+	}
 }
 
 type statusWriter struct {

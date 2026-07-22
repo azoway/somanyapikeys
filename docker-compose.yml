@@ -6,12 +6,20 @@ services:
     environment:
       LISTEN: ":8080"
       UPSTREAM: "https://integrate.api.nvidia.com/v1"
-      GATEWAY_TOKEN: "${GATEWAY_TOKEN:-change-me-gateway}"
-      ADMIN_TOKEN: "${ADMIN_TOKEN:-change-me-admin}"
+      # Leave empty: first start generates admin token, /v1 access key, KEY_ENCRYPTION_SECRET
+      # (data/credentials.txt + data/key_encryption.secret). Do not use change-me-* values.
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      GATEWAY_TOKEN: "${GATEWAY_TOKEN:-}"
+      KEY_ENCRYPTION_SECRET: "${KEY_ENCRYPTION_SECRET:-}"
       DB_PATH: "/app/data/gateway.db"
       PROBE_ENABLED: "${PROBE_ENABLED:-false}"
       PROBE_AUTO_DISABLE: "${PROBE_AUTO_DISABLE:-false}"
       PROBE_INTERVAL: "${PROBE_INTERVAL:-30m}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      ALLOW_PRIVATE_ENDPOINTS: "${ALLOW_PRIVATE_ENDPOINTS:-false}"
+      GATEWAY_RATE_LIMIT_PER_MIN: "${GATEWAY_RATE_LIMIT_PER_MIN:-0}"
+      METRICS_ENABLED: "${METRICS_ENABLED:-true}"
+      ASYNC_LOGS: "${ASYNC_LOGS:-true}"
     volumes:
       - gateway-data:/app/data
     restart: unless-stopped

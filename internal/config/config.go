@@ -8,11 +8,17 @@ import (
 	"time"
 )
 
+// Known insecure literals (old templates). Never accepted as real secrets.
+const (
+	InsecureGatewayToken = "change-me-gateway"
+	InsecureAdminToken   = "change-me-admin"
+)
+
 type Config struct {
 	Listen       string
 	Upstream     string
-	GatewayToken string
-	AdminToken   string
+	GatewayToken string // optional; if set, seeds first access key / legacy /v1 fallback
+	AdminToken   string // may be filled by bootstrap from DB / first-run generation
 	DBPath       string
 
 	RetryMaxKeySwitches int
@@ -33,14 +39,39 @@ type Config struct {
 	LogCleanupInterval time.Duration
 	LogKeepRequest     int
 	LogKeepSchedule    int
+
+	// Security / ops (P0–P2)
+	CORSOrigins            []string // empty = no CORS; ["*"] = allow all
+	AllowPrivateEndpoints  bool     // allow private/link-local endpoint URLs
+	KeyEncryptionSecret    string   // if set, encrypt API keys at rest (AES-GCM)
+	GatewayRateLimitPerMin int      // 0 = disabled; per-IP limit on /v1
+	MetricsEnabled         bool
+	AsyncLogs              bool // buffer request/schedule logs asynchronously
+
+	// EnvAdminSet / EnvGatewaySet: true when variable was explicitly present (non-empty) in environment.
+	EnvAdminSet   bool
+	EnvGatewaySet bool
 }
 
 func Load() (*Config, error) {
+	gw, gwSet := envOptional("GATEWAY_TOKEN")
+	ad, adSet := envOptional("ADMIN_TOKEN")
+
+	// Reject known insecure template values (never allow as real secrets).
+	if isInsecureToken(ad) {
+		return nil, fmt.Errorf("ADMIN_TOKEN is an insecure default (%q); leave it unset for first-run auto-generation, or set a strong unique secret", InsecureAdminToken)
+	}
+	if isInsecureToken(gw) {
+		return nil, fmt.Errorf("GATEWAY_TOKEN is an insecure default (%q); leave it unset for first-run access-key generation, or set a strong unique secret", InsecureGatewayToken)
+	}
+
 	cfg := &Config{
 		Listen:                 env("LISTEN", ":8080"),
 		Upstream:               strings.TrimRight(env("UPSTREAM", "https://integrate.api.nvidia.com/v1"), "/"),
-		GatewayToken:           env("GATEWAY_TOKEN", "change-me-gateway"),
-		AdminToken:             env("ADMIN_TOKEN", "change-me-admin"),
+		GatewayToken:           gw,
+		AdminToken:             ad,
+		EnvGatewaySet:          gwSet,
+		EnvAdminSet:            adSet,
 		DBPath:                 env("DB_PATH", "./data/gateway.db"),
 		RetryMaxKeySwitches:    envInt("RETRY_MAX_KEY_SWITCHES", 5),
 		RateLimitCooldown:      envDuration("RATE_LIMIT_COOLDOWN", 60*time.Second),
@@ -57,10 +88,16 @@ func Load() (*Config, error) {
 		LogCleanupInterval:     envDuration("LOG_CLEANUP_INTERVAL", time.Hour),
 		LogKeepRequest:         envInt("LOG_KEEP_REQUEST", 5000),
 		LogKeepSchedule:        envInt("LOG_KEEP_SCHEDULE", 15000),
+		CORSOrigins:            envCSV("CORS_ORIGINS", ""),
+		AllowPrivateEndpoints:  envBool("ALLOW_PRIVATE_ENDPOINTS", false),
+		KeyEncryptionSecret:    env("KEY_ENCRYPTION_SECRET", ""),
+		GatewayRateLimitPerMin: envInt("GATEWAY_RATE_LIMIT_PER_MIN", 0),
+		MetricsEnabled:         envBool("METRICS_ENABLED", true),
+		AsyncLogs:              envBool("ASYNC_LOGS", true),
 	}
 
-	if cfg.GatewayToken == "" || cfg.AdminToken == "" {
-		return nil, fmt.Errorf("GATEWAY_TOKEN and ADMIN_TOKEN must be set")
+	if cfg.GatewayToken != "" && cfg.AdminToken != "" && cfg.GatewayToken == cfg.AdminToken {
+		return nil, fmt.Errorf("GATEWAY_TOKEN and ADMIN_TOKEN must be different")
 	}
 	if cfg.RetryMaxKeySwitches < 1 {
 		cfg.RetryMaxKeySwitches = 1
@@ -80,11 +117,28 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+func isInsecureToken(tok string) bool {
+	switch strings.TrimSpace(tok) {
+	case InsecureAdminToken, InsecureGatewayToken:
+		return true
+	default:
+		return false
+	}
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return def
+}
+
+// envOptional returns value and whether the env var was set (non-empty). No default secret.
+func envOptional(key string) (string, bool) {
+	if v := os.Getenv(key); v != "" {
+		return v, true
+	}
+	return "", false
 }
 
 func envInt(key string, def int) int {
@@ -124,4 +178,20 @@ func envDuration(key string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+func envCSV(key, def string) []string {
+	v := env(key, def)
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

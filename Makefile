@@ -3,9 +3,8 @@
 build:
 	go build -ldflags="-s -w" -o bin/somanyapikeys ./cmd/server
 
+# Tokens optional: leave unset for first-run auto-generation (see data/credentials.txt).
 run: build
-	GATEWAY_TOKEN=$${GATEWAY_TOKEN:-change-me-gateway} \
-	ADMIN_TOKEN=$${ADMIN_TOKEN:-change-me-admin} \
 	./bin/somanyapikeys
 
 test:

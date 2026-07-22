@@ -5,6 +5,140 @@
 
 const TOKEN_KEY = "smak_admin_token";
 
+const LANG_KEY = "smak_lang";
+
+const I18N = {
+  zh: {
+    brand_sub: "openai · key pool",
+    login_title: "管理控制台",
+    login_desc: "使用 ADMIN_TOKEN 登录。Token 仅保存在本机浏览器。",
+    login_btn: "进入控制台",
+    login_hint: "首次启动会自动生成管理密钥；也可使用环境变量 ADMIN_TOKEN。调用 /v1 请用「总览」中的访问密钥。",
+    login_ok: "已登录",
+    login_fail: "鉴权失败",
+    nav_ops: "操作",
+    nav_about: "关于",
+    nav_dashboard: "总览",
+    nav_endpoints: "API 端点",
+    nav_keys: "Key列表",
+    nav_import: "导入",
+    nav_models: "模型",
+    nav_probe: "探测",
+    nav_logs: "日志",
+    nav_settings: "设置",
+    nav_about_page: "说明",
+    available: "可用",
+    probe_on: "探测 开",
+    probe_off: "探测 关",
+    title_dashboard: "总览",
+    title_keys: "Key列表",
+    title_import: "导入",
+    title_endpoints: "API 端点",
+    title_models: "模型",
+    title_probe: "探测",
+    title_logs: "日志",
+    title_settings: "设置",
+    title_about: "说明",
+    tab_request: "请求日志",
+    tab_schedule: "调度日志",
+    req_logs_title: "请求日志",
+    req_logs_sub: "客户端每次代理请求一条",
+    sched_logs_title: "调度日志",
+    sched_logs_sub: "每次选 Key / 成功 / 换 Key 一条",
+    import_title: "导入",
+    import_sub: "每行一个 Key · 绑定端点 + 调度优先级",
+    keys_empty: "暂无 Key",
+    keys_empty_hint: "去「导入」粘贴 API Key，并选择端点与优先级",
+    no_req_logs: "暂无请求日志",
+    no_sched_logs: "暂无调度日志",
+    view_sched: "调度",
+    filter: "筛选",
+    all_results: "全部结果",
+    success: "成功",
+    fail: "失败",
+    prev: "上一页",
+    next: "下一页",
+    lang: "语言",
+    logout: "退出",
+    refresh: "刷新",
+    source: "Source",
+  },
+  en: {
+    brand_sub: "openai · key pool",
+    login_title: "Admin console",
+    login_desc: "Sign in with ADMIN_TOKEN. Token is stored only in this browser.",
+    login_btn: "Enter console",
+    login_hint: "First run auto-generates admin token. Use Access keys on Dashboard for /v1 clients.",
+    login_ok: "Signed in",
+    login_fail: "Auth failed",
+    nav_ops: "Ops",
+    nav_about: "About",
+    nav_dashboard: "Dashboard",
+    nav_endpoints: "API Endpoints",
+    nav_keys: "Keys",
+    nav_import: "Import",
+    nav_models: "Models",
+    nav_probe: "Probe",
+    nav_logs: "Logs",
+    nav_settings: "Settings",
+    nav_about_page: "About",
+    available: "available",
+    probe_on: "Probe on",
+    probe_off: "Probe off",
+    title_dashboard: "Dashboard",
+    title_keys: "Keys",
+    title_import: "Import",
+    title_endpoints: "API Endpoints",
+    title_models: "Models",
+    title_probe: "Probe",
+    title_logs: "Logs",
+    title_settings: "Settings",
+    title_about: "About",
+    tab_request: "Request logs",
+    tab_schedule: "Schedule logs",
+    req_logs_title: "Request logs",
+    req_logs_sub: "One row per client proxy request",
+    sched_logs_title: "Schedule logs",
+    sched_logs_sub: "One row per key pick / success / switch",
+    import_title: "Import",
+    import_sub: "One key per line · endpoint + priority",
+    keys_empty: "No keys yet",
+    keys_empty_hint: "Go to Import to paste API keys",
+    no_req_logs: "No request logs",
+    no_sched_logs: "No schedule logs",
+    view_sched: "Schedule",
+    filter: "Filter",
+    all_results: "All",
+    success: "Success",
+    fail: "Failed",
+    prev: "Prev",
+    next: "Next",
+    lang: "Lang",
+    logout: "Log out",
+    refresh: "Refresh",
+    source: "Source",
+  },
+};
+
+function getLang() {
+  const v = localStorage.getItem(LANG_KEY) || navigator.language || "zh";
+  return String(v).toLowerCase().startsWith("en") ? "en" : "zh";
+}
+
+let lang = getLang();
+
+function t(key) {
+  const pack = I18N[lang] || I18N.zh;
+  return pack[key] || I18N.zh[key] || key;
+}
+
+function setLang(next) {
+  lang = next === "en" ? "en" : "zh";
+  localStorage.setItem(LANG_KEY, lang);
+  document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+}
+
+
 const state = {
   token: localStorage.getItem(TOKEN_KEY) || "",
   page: "dashboard",
@@ -25,10 +159,14 @@ const state = {
   schedTotal: 0,
   schedOffset: 0,
   logFilter: { request_id: "", success: "" },
+  logTab: "request", // request | schedule
   discoveredModels: [],
   modelMaps: [],
+  accessKeys: [],
+  accessTotal: 0,
   modelsEndpointFilter: "",
   modelsQuery: "",
+  lastCreatedAccessKey: null, // full secret shown once
   // single-key interactive test dialog
   keyTest: null, // { keyId, keyPrefix, endpointId, endpointName, model, message, maxTokens, running, result }
 };
@@ -188,18 +326,24 @@ function renderLogin() {
             <div class="brand-sub">openai-compatible pool</div>
           </div>
         </div>
-        <h1>管理控制台</h1>
-        <p>使用 ADMIN_TOKEN 登录。Token 仅保存在本机浏览器。</p>
+        <div class="toolbar" style="justify-content:flex-end;margin-bottom:8px">
+          <div class="seg" id="login-lang">
+            <button type="button" data-lang="zh" class="${lang === "zh" ? "active" : ""}">中文</button>
+            <button type="button" data-lang="en" class="${lang === "en" ? "active" : ""}">EN</button>
+          </div>
+        </div>
+        <h1>${t("login_title")}</h1>
+        <p>${t("login_desc")}</p>
         <form id="login-form">
           <div class="field">
             <label for="token">Admin token</label>
-            <input class="input" id="token" type="password" autocomplete="current-password" placeholder="change-me-admin" required />
+            <input class="input" id="token" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" required />
           </div>
-          <button class="btn btn-primary" type="submit">进入控制台</button>
+          <button class="btn btn-primary" type="submit">${t("login_btn")}</button>
         </form>
         <div class="login-hint">
-          环境变量 ADMIN_TOKEN · 代理鉴权使用 GATEWAY_TOKEN<br/>
-          客户端 base_url → http://host:port/v1
+          ${t("login_hint")}<br/>
+          base_url → http://host:port/v1
         </div>
         <div class="login-github">
           ${githubLink("github-link github-link-login", "GitHub")}
@@ -214,12 +358,18 @@ function renderLogin() {
     try {
       await api("/admin/api/health");
       localStorage.setItem(TOKEN_KEY, token);
-      toast("已登录");
+      toast(t("login_ok"));
       bootApp();
     } catch (err) {
       state.token = "";
-      toast(err.message || "鉴权失败", "err");
+      toast(err.message || t("login_fail"), "err");
     }
+  });
+  $("#login-lang")?.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setLang(btn.dataset.lang);
+      renderLogin();
+    });
   });
 }
 
@@ -227,17 +377,16 @@ function renderLogin() {
 
 function shell(title, bodyHTML) {
   const mainPages = [
-    { id: "dashboard", label: "总览", ic: "gauge" },
-    { id: "keys", label: "Key 池", ic: "key" },
-    { id: "import", label: "批量导入", ic: "import" },
-    { id: "endpoints", label: "API 端点", ic: "plug" },
-    { id: "models", label: "模型", ic: "cpu" },
-    { id: "probe", label: "探测", ic: "radar" },
-    { id: "reqlogs", label: "请求日志", ic: "list" },
-    { id: "schedlogs", label: "调度日志", ic: "layers" },
-    { id: "settings", label: "设置", ic: "settings" },
+    { id: "dashboard", label: t("nav_dashboard"), ic: "gauge" },
+    { id: "endpoints", label: t("nav_endpoints"), ic: "plug" },
+    { id: "keys", label: t("nav_keys"), ic: "key" },
+    { id: "import", label: t("nav_import"), ic: "import" },
+    { id: "models", label: t("nav_models"), ic: "cpu" },
+    { id: "probe", label: t("nav_probe"), ic: "radar" },
+    { id: "logs", label: t("nav_logs"), ic: "list" },
+    { id: "settings", label: t("nav_settings"), ic: "settings" },
   ];
-  const infoPages = [{ id: "about", label: "项目说明", ic: "docs" }];
+  const infoPages = [{ id: "about", label: t("nav_about_page"), ic: "docs" }];
   const navBlock = (pages) =>
     pages
       .map(
@@ -260,21 +409,25 @@ function shell(title, bodyHTML) {
           </div>
         </div>
         <nav class="nav">
-          <div class="nav-label">操作</div>
+          <div class="nav-label">${t("nav_ops")}</div>
           ${navBlock(mainPages)}
-          <div class="nav-label">关于</div>
+          <div class="nav-label">${t("nav_about")}</div>
           ${navBlock(infoPages)}
         </nav>
         <div class="sidebar-foot">
+          <div class="seg seg-lang" id="lang-seg" title="${t("lang")}">
+            <button type="button" data-lang="zh" class="${lang === "zh" ? "active" : ""}">中</button>
+            <button type="button" data-lang="en" class="${lang === "en" ? "active" : ""}">EN</button>
+          </div>
           <div class="pill-status">
             <span class="dot ${state.stats && state.stats.available > 0 ? "ok" : "warn"}"></span>
-            <span>${state.stats ? fmtNum(state.stats.available) + " 可用" : "—"}</span>
+            <span>${state.stats ? fmtNum(state.stats.available) + " " + t("available") : "—"}</span>
           </div>
           <div class="pill-status">
             <span class="dot ${state.settings?.probe_enabled ? "ok" : ""}"></span>
-            <span>探测 ${state.settings?.probe_enabled ? "开 · " + intervalLabel : "关"}</span>
+            <span>${state.settings?.probe_enabled ? t("probe_on") + " · " + intervalLabel : t("probe_off")}</span>
           </div>
-          ${githubLink("github-link github-link-side", "Source")}
+          ${githubLink("github-link github-link-side", t("source"))}
         </div>
       </aside>
       <div class="main">
@@ -302,6 +455,12 @@ function bindShell() {
       render();
     });
   });
+  $("#lang-seg")?.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setLang(btn.dataset.lang);
+      render();
+    });
+  });
   $("#btn-refresh")?.addEventListener("click", () => refreshAll(true));
   $("#btn-logout")?.addEventListener("click", () => {
     localStorage.removeItem(TOKEN_KEY);
@@ -316,12 +475,12 @@ function pageDashboard() {
   const s = state.stats || {};
   const by = s.by_status || {};
   const cards = [
-    { label: "Key 总数", value: s.total, hint: "池中全部记录", accent: "var(--info)" },
+    { label: "Key 总数", value: s.total, hint: "上游池记录", accent: "var(--info)" },
     { label: "可用", value: s.available, hint: "启用且未冷却", accent: "var(--accent)" },
     { label: "启用中", value: s.enabled, hint: `禁用 ${fmtNum(s.disabled)}`, accent: "var(--info)" },
     { label: "端点", value: s.endpoints, hint: "OpenAI 兼容上游", accent: "var(--purple)" },
     { label: "成功调用", value: s.success_total, hint: "累计 success", accent: "var(--accent)" },
-    { label: "失败调用", value: s.fail_total, hint: "累计 fail", accent: "var(--danger)" },
+    { label: "访问密钥", value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "客户端调 /v1", accent: "var(--purple)" },
   ];
   const statusOrder = ["valid", "unknown", "rate_limited", "exhausted", "invalid", "error"];
   return `
@@ -337,6 +496,7 @@ function pageDashboard() {
         )
         .join("")}
     </div>
+    ${accessKeysPanel()}
     <div class="panel">
       <div class="panel-head">
         <div>
@@ -445,7 +605,7 @@ function pageKeys() {
       <div class="table-wrap">
         ${
           state.keys.length === 0
-            ? `<div class="empty"><div class="empty-title">暂无 Key</div>去「批量导入」粘贴 API Key，并选择端点与优先级</div>`
+            ? `<div class="empty"><div class="empty-title">${t("keys_empty")}</div>${t("keys_empty_hint")}</div>`
             : `<table class="keys">
           <thead>
             <tr>
@@ -618,8 +778,8 @@ function pageImport() {
       <div class="panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">批量导入</div>
-            <div class="panel-sub">每行一个 Key · 绑定端点 + 调度优先级</div>
+            <div class="panel-title">${t("import_title")}</div>
+            <div class="panel-sub">${t("import_sub")}</div>
           </div>
         </div>
         <div class="panel-body">
@@ -653,7 +813,7 @@ function pageImport() {
           <ul class="help-list">
             <li>端点可选系统预置（NVIDIA）或在「API 端点」页自定义。</li>
             <li>仅支持 <strong>OpenAI 兼容</strong> 上游（chat/completions、models 等）。</li>
-            <li>同一批 Key 共用端点与优先级；导入后可在 Key 池单条修改优先级。</li>
+            <li>同一批 Key 共用端点与优先级；导入后可在 Key列表 单条修改优先级。</li>
             <li>优先级高的 Key 优先被调度；同优先级内轮询。</li>
             <li>重复 Key 自动跳过，不覆盖已有状态。</li>
           </ul>
@@ -819,8 +979,16 @@ function pageModels() {
             </div>
           </div>
           <button class="btn btn-primary" id="btn-map-add">添加映射</button>
+          <details style="margin-top:14px">
+            <summary class="muted" style="cursor:pointer;font-size:13px">批量导入映射（CSV）</summary>
+            <div class="field" style="margin-top:10px">
+              <label>client_model,target_model[,endpoint_id][,note] 每行一条</label>
+              <textarea class="input mono" id="map-import-text" rows="4" placeholder="gpt-4o,meta/llama-3.1-8b-instruct,0,global alias"></textarea>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btn-map-import" style="margin-top:8px">批量导入</button>
+          </details>
           <p class="muted" style="margin-top:10px;font-size:12px;line-height:1.5">
-            请求日志记录客户端原始 model；调度日志在改写时标注 <span class="code">model A → B</span>。
+            请求日志记录客户端原始 model 与 mapped_model；调度日志在改写时标注 <span class="code">model A → B</span>。
           </p>
         </div>
         <div class="table-wrap" style="max-height:none">
@@ -908,14 +1076,14 @@ function pageProbe() {
     </div>`;
 }
 
-function pageReqLogs() {
+function pageReqLogsBody() {
   const rows = state.reqLogs
     .map(
       (l) => `<tr>
       <td class="mono" style="font-size:11px">${escapeHtml(l.request_id)}</td>
       <td class="mono muted">${fmtTime(l.created_at)}</td>
       <td class="mono">${escapeHtml(l.method)} ${escapeHtml(l.path)}</td>
-      <td class="muted">${escapeHtml(l.model || "—")}</td>
+      <td class="muted" title="${escapeAttr((l.mapped_model && l.mapped_model !== l.model) ? (l.model + " → " + l.mapped_model) : (l.model || ""))}">${escapeHtml(l.model || "—")}${l.mapped_model && l.mapped_model !== l.model ? ` <span class="muted">→ ${escapeHtml(l.mapped_model)}</span>` : ""}</td>
       <td class="mono">${l.status_code}</td>
       <td>${l.success ? badge("valid") : badge("invalid")}</td>
       <td class="mono">${fmtNum(l.latency_ms)}ms</td>
@@ -923,7 +1091,7 @@ function pageReqLogs() {
       <td class="mono muted">#${l.key_id ?? "—"} ${escapeHtml(l.key_prefix || "")}</td>
       <td class="muted" title="${escapeAttr(l.endpoint_url || "")}">${escapeHtml(shortURL(l.endpoint_url))}</td>
       <td class="err-cell" title="${escapeAttr(l.error_message || "")}">${escapeHtml(l.error_message || "—")}</td>
-      <td><button class="btn btn-ghost btn-sm" data-rid="${escapeAttr(l.request_id)}">调度</button></td>
+      <td><button class="btn btn-ghost btn-sm" data-rid="${escapeAttr(l.request_id)}">${t("view_sched")}</button></td>
     </tr>`
     )
     .join("");
@@ -933,28 +1101,28 @@ function pageReqLogs() {
     <div class="panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title">请求日志</div>
-          <div class="panel-sub">客户端每次代理请求一条 · 共 ${fmtNum(state.reqTotal)}</div>
+          <div class="panel-title">${t("req_logs_title")}</div>
+          <div class="panel-sub">${t("req_logs_sub")} · ${fmtNum(state.reqTotal)}</div>
         </div>
         <div class="toolbar">
           <input class="input input-sm" id="log-rid" placeholder="request_id" value="${escapeAttr(state.logFilter.request_id)}" style="width:140px" />
           <select class="select input-sm" id="log-success" style="width:auto">
-            <option value="" ${state.logFilter.success === "" ? "selected" : ""}>全部结果</option>
-            <option value="true" ${state.logFilter.success === "true" ? "selected" : ""}>成功</option>
-            <option value="false" ${state.logFilter.success === "false" ? "selected" : ""}>失败</option>
+            <option value="" ${state.logFilter.success === "" ? "selected" : ""}>${t("all_results")}</option>
+            <option value="true" ${state.logFilter.success === "true" ? "selected" : ""}>${t("success")}</option>
+            <option value="false" ${state.logFilter.success === "false" ? "selected" : ""}>${t("fail")}</option>
           </select>
-          <button class="btn btn-secondary btn-sm" id="btn-log-filter">筛选</button>
+          <button class="btn btn-secondary btn-sm" id="btn-log-filter">${t("filter")}</button>
         </div>
       </div>
       <div class="table-wrap">
         ${
           !state.reqLogs.length
-            ? `<div class="empty"><div class="empty-title">暂无请求日志</div>有代理流量后会出现在这里</div>`
+            ? `<div class="empty"><div class="empty-title">${t("no_req_logs")}</div></div>`
             : `<table class="keys">
           <thead>
             <tr>
-              <th>Request ID</th><th>时间</th><th>路径</th><th>模型</th><th>状态</th>
-              <th>结果</th><th>耗时</th><th>尝试</th><th>Key</th><th>端点</th><th>错误</th><th></th>
+              <th>Request ID</th><th>Time</th><th>Path</th><th>Model</th><th>HTTP</th>
+              <th>OK</th><th>Latency</th><th>Attempts</th><th>Key</th><th>Endpoint</th><th>Error</th><th></th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -964,14 +1132,14 @@ function pageReqLogs() {
       <div class="pager">
         <span>${from}–${to} / ${fmtNum(state.reqTotal)}</span>
         <div class="pager-btns">
-          <button class="btn btn-secondary btn-sm" id="req-prev" ${state.reqOffset <= 0 ? "disabled" : ""}>上一页</button>
-          <button class="btn btn-secondary btn-sm" id="req-next" ${state.reqOffset + 50 >= state.reqTotal ? "disabled" : ""}>下一页</button>
+          <button class="btn btn-secondary btn-sm" id="req-prev" ${state.reqOffset <= 0 ? "disabled" : ""}>${t("prev")}</button>
+          <button class="btn btn-secondary btn-sm" id="req-next" ${state.reqOffset + 50 >= state.reqTotal ? "disabled" : ""}>${t("next")}</button>
         </div>
       </div>
     </div>`;
 }
 
-function pageSchedLogs() {
+function pageSchedLogsBody() {
   const rows = state.schedLogs
     .map(
       (l) => `<tr>
@@ -995,23 +1163,23 @@ function pageSchedLogs() {
     <div class="panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title">调度日志</div>
-          <div class="panel-sub">每次选 Key / 成功 / 换 Key 一条 · 共 ${fmtNum(state.schedTotal)}</div>
+          <div class="panel-title">${t("sched_logs_title")}</div>
+          <div class="panel-sub">${t("sched_logs_sub")} · ${fmtNum(state.schedTotal)}</div>
         </div>
         <div class="toolbar">
           <input class="input input-sm" id="sched-rid" placeholder="request_id" value="${escapeAttr(state.logFilter.request_id)}" style="width:140px" />
-          <button class="btn btn-secondary btn-sm" id="btn-sched-filter">筛选</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sched-filter">${t("filter")}</button>
         </div>
       </div>
       <div class="table-wrap">
         ${
           !state.schedLogs.length
-            ? `<div class="empty"><div class="empty-title">暂无调度日志</div></div>`
+            ? `<div class="empty"><div class="empty-title">${t("no_sched_logs")}</div></div>`
             : `<table class="keys">
           <thead>
             <tr>
-              <th>Request ID</th><th>时间</th><th>尝试</th><th>动作</th><th>优先级</th>
-              <th>Key</th><th>端点</th><th>HTTP</th><th>分类</th><th>耗时</th><th>消息</th>
+              <th>Request ID</th><th>Time</th><th>#</th><th>Action</th><th>Prio</th>
+              <th>Key</th><th>Endpoint</th><th>HTTP</th><th>Class</th><th>Latency</th><th>Message</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -1021,9 +1189,88 @@ function pageSchedLogs() {
       <div class="pager">
         <span>${from}–${to} / ${fmtNum(state.schedTotal)}</span>
         <div class="pager-btns">
-          <button class="btn btn-secondary btn-sm" id="sched-prev" ${state.schedOffset <= 0 ? "disabled" : ""}>上一页</button>
-          <button class="btn btn-secondary btn-sm" id="sched-next" ${state.schedOffset + 50 >= state.schedTotal ? "disabled" : ""}>下一页</button>
+          <button class="btn btn-secondary btn-sm" id="sched-prev" ${state.schedOffset <= 0 ? "disabled" : ""}>${t("prev")}</button>
+          <button class="btn btn-secondary btn-sm" id="sched-next" ${state.schedOffset + 50 >= state.schedTotal ? "disabled" : ""}>${t("next")}</button>
         </div>
+      </div>
+    </div>`;
+}
+
+function pageLogs() {
+  const tab = state.logTab === "schedule" ? "schedule" : "request";
+  return `
+    <div class="panel" style="margin-bottom:12px">
+      <div class="panel-body" style="padding:12px 16px">
+        <div class="seg" id="logs-tab">
+          <button type="button" data-log-tab="request" class="${tab === "request" ? "active" : ""}">${t("tab_request")}</button>
+          <button type="button" data-log-tab="schedule" class="${tab === "schedule" ? "active" : ""}">${t("tab_schedule")}</button>
+        </div>
+      </div>
+    </div>
+    ${tab === "schedule" ? pageSchedLogsBody() : pageReqLogsBody()}`;
+}
+
+function accessKeysPanel() {
+  const rows = (state.accessKeys || [])
+    .map(
+      (k) => `<tr>
+      <td class="mono">#${k.id}</td>
+      <td class="mono">${escapeHtml(k.key_prefix)}</td>
+      <td>${escapeHtml(k.label || "—")}</td>
+      <td><button class="toggle ${k.enabled ? "on" : ""}" data-ak-toggle="${k.id}" title="enable/disable"></button></td>
+      <td class="mono muted">${fmtTime(k.last_used_at)}</td>
+      <td class="mono muted">${fmtTime(k.created_at)}</td>
+      <td><button class="icon-btn danger" data-ak-del="${k.id}" title="delete">${icon("trash")}</button></td>
+    </tr>`
+    )
+    .join("");
+  const created = state.lastCreatedAccessKey;
+  return `
+    <div class="panel" style="margin-bottom:16px">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">${lang === "en" ? "Access keys" : "访问密钥"}</div>
+          <div class="panel-sub">${lang === "en"
+            ? "Client credentials for /v1 (OpenAI api_key). Upstream pool keys are under Key list / Import."
+            : "客户端调用 /v1 的凭证（OpenAI api_key）。上游厂商 Key 在「Key列表 / 导入」。"}</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        ${created ? `
+        <div class="panel" style="margin-bottom:14px;border-color:var(--accent)">
+          <div class="panel-body">
+            <div class="setting-title">${lang === "en" ? "Copy now — full key shown once" : "请立即复制 — 完整密钥仅显示一次"}</div>
+            <div class="mono" style="margin-top:8px;word-break:break-all;font-size:13px;padding:10px;background:var(--bg-0);border-radius:8px">${escapeHtml(created.key)}</div>
+            <div class="toolbar" style="margin-top:10px">
+              <button class="btn btn-primary btn-sm" id="btn-ak-copy">${lang === "en" ? "Copy" : "复制"}</button>
+              <button class="btn btn-ghost btn-sm" id="btn-ak-dismiss">${lang === "en" ? "Dismiss" : "关闭"}</button>
+            </div>
+          </div>
+        </div>` : ""}
+        <div class="toolbar" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
+          <input class="input input-sm" id="ak-label" placeholder="${lang === "en" ? "Label (optional)" : "备注（可选）"}" style="width:160px" />
+          <input class="input input-sm mono" id="ak-custom" placeholder="${lang === "en" ? "Custom secret (optional)" : "自定义密钥（可选，留空自动生成）"}" style="min-width:220px;flex:1" />
+          <button class="btn btn-primary btn-sm" id="btn-ak-create">${lang === "en" ? "Create" : "创建访问密钥"}</button>
+        </div>
+        <p class="muted" style="font-size:12px;line-height:1.55;margin-bottom:12px">
+          ${lang === "en"
+            ? `Use <span class="code">Authorization: Bearer &lt;key&gt;</span> on <span class="code">/v1</span> · ${fmtNum(state.accessTotal)} keys`
+            : `用法：<span class="code">Authorization: Bearer &lt;访问密钥&gt;</span> 请求 <span class="code">/v1</span> · 共 ${fmtNum(state.accessTotal)} 条`}
+        </p>
+      </div>
+      <div class="table-wrap" style="max-height:320px;min-height:0">
+        ${
+          !state.accessKeys?.length
+            ? `<div class="empty"><div class="empty-title">${lang === "en" ? "No access keys" : "暂无访问密钥"}</div>
+              <div class="empty-desc">${lang === "en" ? "First run creates one automatically." : "首次启动会自动生成一条。"}</div></div>`
+            : `<table class="keys">
+          <thead><tr>
+            <th>ID</th><th>Prefix</th><th>${lang === "en" ? "Label" : "备注"}</th><th>${lang === "en" ? "Enabled" : "启用"}</th>
+            <th>${lang === "en" ? "Last used" : "最近使用"}</th><th>${lang === "en" ? "Created" : "创建时间"}</th><th></th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`
+        }
       </div>
     </div>`;
 }
@@ -1124,20 +1371,25 @@ function pageSettings() {
           <div class="setting-row"><div><div class="setting-title">监听</div><div class="setting-desc mono">${escapeHtml(c.listen || "—")}</div></div></div>
           <div class="setting-row"><div><div class="setting-title">单请求最大换 Key 次数</div><div class="setting-desc mono">${c.retry_max_key_switches ?? "—"}</div></div></div>
           <div class="setting-row"><div><div class="setting-title">限流冷却</div><div class="setting-desc mono">${escapeHtml(c.rate_limit_cooldown || "—")}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">Key 加密 at rest</div><div class="setting-desc mono">${c.key_encryption ? "on" : "off"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">异步日志</div><div class="setting-desc mono">${c.async_logs ? "on" : "off"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">Metrics /v1 限流</div><div class="setting-desc mono">${c.metrics_enabled ? "metrics on" : "metrics off"} · ${c.gateway_rate_limit || 0}/min</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">CORS / 私有端点</div><div class="setting-desc mono">${c.cors_configured ? "CORS set" : "CORS off"} · private ${c.allow_private_endpoints ? "allow" : "block"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">客户端访问密钥</div><div class="setting-desc mono">${fmtNum(c.access_keys_count ?? 0)} 条 · 在「总览」页管理</div></div></div>
+          ${c.credentials_file ? `<div class="setting-row"><div><div class="setting-title">首次凭证文件</div><div class="setting-desc mono">${escapeHtml(c.credentials_file)}</div></div></div>` : ""}
         </div>
       </div>
       <div class="panel">
         <div class="panel-head"><div class="panel-title">环境变量</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li><span class="code">GATEWAY_TOKEN</span> 客户端访问代理</li>
-            <li><span class="code">ADMIN_TOKEN</span> 管理 API / Web</li>
-            <li><span class="code">DB_PATH</span> SQLite 路径</li>
-            <li><span class="code">PROBE_ENABLED</span> / <span class="code">PROBE_INTERVAL</span></li>
-            <li><span class="code">LOG_CLEANUP_ENABLED</span> 日志自动清理（默认 true）</li>
-            <li><span class="code">LOG_KEEP_REQUEST</span> / <span class="code">LOG_KEEP_SCHEDULE</span> 保留条数</li>
-            <li><span class="code">LOG_CLEANUP_INTERVAL</span> 清理间隔（默认 1h）</li>
-            <li><span class="code">UPSTREAM</span> 默认上游（Key 无端点时回退）</li>
+            <li><span class="code">ADMIN_TOKEN</span> / <span class="code">GATEWAY_TOKEN</span> 留空则首次自动生成（禁止 change-me-*）</li>
+            <li><span class="code">KEY_ENCRYPTION_SECRET</span> 落盘 AES-GCM；留空则首次自动生成（data/key_encryption.secret）</li>
+            <li><span class="code">CORS_ORIGINS</span> 空=关闭 · *=全部 · 逗号白名单</li>
+            <li><span class="code">ALLOW_PRIVATE_ENDPOINTS</span> 自定义端点 SSRF 放行</li>
+            <li><span class="code">GATEWAY_RATE_LIMIT_PER_MIN</span> 网关 per-IP 限流</li>
+            <li><span class="code">METRICS_ENABLED</span> · <span class="code">ASYNC_LOGS</span></li>
+            <li><span class="code">LOG_CLEANUP_*</span> / <span class="code">PROBE_*</span></li>
           </ul>
         </div>
       </div>
@@ -1179,15 +1431,15 @@ function pageAbout() {
         <div class="panel-body">
           <ul class="help-list">
             <li>在「API 端点」确认或添加上游 base URL。</li>
-            <li>「批量导入」粘贴 Key，选择端点与优先级。</li>
+            <li>「导入」粘贴 Key，选择端点与优先级。</li>
             <li>「探测」验证有效性，必要时开启自动禁用。</li>
-            <li>客户端使用 <span class="code">GATEWAY_TOKEN</span> + <span class="code">/v1</span> 调用。</li>
-            <li>出问题看「请求日志」与「调度日志」。</li>
+            <li>客户端使用「总览」中的访问密钥 + <span class="code">/v1</span> 调用（不是 Key列表里的上游 Key）。</li>
+            <li>出问题看「日志」。</li>
           </ul>
           <pre class="textarea about-code" style="min-height:auto;margin-top:12px;white-space:pre-wrap">from openai import OpenAI
 client = OpenAI(
     base_url="http://127.0.0.1:8080/v1",
-    api_key="GATEWAY_TOKEN",
+    api_key="sk-gw-…",  # 访问密钥，见「总览」页
 )</pre>
         </div>
       </div>
@@ -1237,9 +1489,12 @@ async function render() {
       }
     }
     if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models") await loadEndpoints();
-    if (state.page === "reqlogs") await loadReqLogs();
-    if (state.page === "schedlogs") await loadSchedLogs();
+    if (state.page === "logs" || state.page === "reqlogs" || state.page === "schedlogs") {
+      if (state.logTab === "schedule" || state.page === "schedlogs") await loadSchedLogs();
+      else await loadReqLogs();
+    }
     if (state.page === "models") await loadModelsPage();
+    if (state.page === "dashboard") await loadAccessKeys();
     if (state.page === "settings" || state.page === "probe") {
       state.settings = await api("/admin/api/settings");
     }
@@ -1253,17 +1508,22 @@ async function render() {
     toast(err.message, "err");
   }
 
+  // migrate old page ids
+  if (state.page === "reqlogs") { state.page = "logs"; state.logTab = "request"; }
+  if (state.page === "schedlogs") { state.page = "logs"; state.logTab = "schedule"; }
+
+  if (state.page === "access") state.page = "dashboard";
+
   const titles = {
-    dashboard: "总览",
-    keys: "Key 池",
-    import: "批量导入",
-    endpoints: "API 端点",
-    models: "模型",
-    probe: "探测",
-    reqlogs: "请求日志",
-    schedlogs: "调度日志",
-    settings: "设置",
-    about: "项目说明",
+    dashboard: t("title_dashboard"),
+    keys: t("title_keys"),
+    import: t("title_import"),
+    endpoints: t("title_endpoints"),
+    models: t("title_models"),
+    probe: t("title_probe"),
+    logs: t("title_logs"),
+    settings: t("title_settings"),
+    about: t("title_about"),
   };
   const bodies = {
     dashboard: pageDashboard,
@@ -1272,8 +1532,7 @@ async function render() {
     endpoints: pageEndpoints,
     models: pageModels,
     probe: pageProbe,
-    reqlogs: pageReqLogs,
-    schedlogs: pageSchedLogs,
+    logs: pageLogs,
     settings: pageSettings,
     about: pageAbout,
   };
@@ -1288,6 +1547,66 @@ function bindPage() {
     $("#dash-import-go")?.addEventListener("click", () => {
       state.page = "import";
       render();
+    });
+    $("#btn-ak-create")?.addEventListener("click", async () => {
+      const label = ($("#ak-label")?.value || "").trim();
+      const key = ($("#ak-custom")?.value || "").trim();
+      try {
+        const ak = await api("/admin/api/access-keys", {
+          method: "POST",
+          body: JSON.stringify({ label, key: key || undefined }),
+        });
+        state.lastCreatedAccessKey = ak;
+        toast(lang === "en" ? "Access key created" : "访问密钥已创建");
+        await loadAccessKeys();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-ak-copy")?.addEventListener("click", async () => {
+      const k = state.lastCreatedAccessKey?.key;
+      if (!k) return;
+      try {
+        await navigator.clipboard.writeText(k);
+        toast(lang === "en" ? "Copied" : "已复制");
+      } catch {
+        toast(k);
+      }
+    });
+    $("#btn-ak-dismiss")?.addEventListener("click", () => {
+      state.lastCreatedAccessKey = null;
+      render();
+    });
+    document.querySelectorAll("[data-ak-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.akToggle);
+        const cur = (state.accessKeys || []).find((x) => x.id === id);
+        if (!cur) return;
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: !cur.enabled }),
+          });
+          await loadAccessKeys();
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm(lang === "en" ? "Delete this access key?" : "删除该访问密钥？")) return;
+        try {
+          await api(`/admin/api/access-keys/${btn.dataset.akDel}`, { method: "DELETE" });
+          toast(lang === "en" ? "Deleted" : "已删除");
+          await loadAccessKeys();
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
     });
   }
 
@@ -1628,6 +1947,24 @@ function bindPage() {
         toast(err.message, "err");
       }
     });
+    $("#btn-map-import")?.addEventListener("click", async () => {
+      const text = ($("#map-import-text")?.value || "").trim();
+      if (!text) {
+        toast("请粘贴 CSV 行", "err");
+        return;
+      }
+      try {
+        const res = await api("/admin/api/model-maps/import", {
+          method: "POST",
+          body: JSON.stringify({ text }),
+        });
+        toast(`导入完成：新增 ${res.inserted || 0} · 更新 ${res.updated || 0} · 无效 ${res.invalid || 0}`);
+        await loadModelsPage();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
     document.querySelectorAll("[data-map-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.mapToggle);
@@ -1702,7 +2039,13 @@ function bindPage() {
     $("#btn-probe-all")?.addEventListener("click", () => runProbeAll());
   }
 
-  if (state.page === "reqlogs") {
+  if (state.page === "logs") {
+    $("#logs-tab")?.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.logTab = btn.dataset.logTab === "schedule" ? "schedule" : "request";
+        render();
+      });
+    });
     $("#btn-log-filter")?.addEventListener("click", () => {
       state.logFilter.request_id = ($("#log-rid")?.value || "").trim();
       state.logFilter.success = $("#log-success")?.value || "";
@@ -1720,14 +2063,12 @@ function bindPage() {
     document.querySelectorAll("[data-rid]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logFilter.request_id = btn.dataset.rid;
-        state.page = "schedlogs";
+        state.page = "logs";
+        state.logTab = "schedule";
         state.schedOffset = 0;
         render();
       });
     });
-  }
-
-  if (state.page === "schedlogs") {
     $("#btn-sched-filter")?.addEventListener("click", () => {
       state.logFilter.request_id = ($("#sched-rid")?.value || "").trim();
       state.schedOffset = 0;
@@ -1913,6 +2254,11 @@ async function loadConfig() {
 async function loadEndpoints() {
   const data = await api("/admin/api/endpoints");
   state.endpoints = data.items || [];
+}
+async function loadAccessKeys() {
+  const data = await api("/admin/api/access-keys?limit=100");
+  state.accessKeys = data.items || [];
+  state.accessTotal = data.total || 0;
 }
 async function loadModelsPage() {
   const p = new URLSearchParams();

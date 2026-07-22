@@ -11,20 +11,37 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
+	"github.com/azaslaq/somanyapikeys/internal/metrics"
 	"github.com/azaslaq/somanyapikeys/internal/store"
 )
+
+// LogSink writes request/schedule logs (sync store or async buffer).
+type LogSink interface {
+	InsertRequestLog(ctx context.Context, l store.RequestLog) error
+	InsertScheduleLog(ctx context.Context, l store.ScheduleLog) error
+}
 
 type Handler struct {
 	DefaultUpstream string
 	HTTPClient      *http.Client
 	Pool            *keypool.Pool
 	Store           *store.Store
+	Logs            LogSink
+	Metrics         *metrics.Registry
 	MaxSwitch       int
 	Log             *slog.Logger
+}
+
+func (h *Handler) logs() LogSink {
+	if h.Logs != nil {
+		return h.Logs
+	}
+	return h.Store
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +56,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if !strings.HasPrefix(path, "/v1") {
 		writeErr(w, http.StatusNotFound, "not_found", "path not found")
+		return
+	}
+
+	// Aggregated /v1/models from maps + discovery (no upstream key required).
+	if r.Method == http.MethodGet && (path == "/v1/models" || path == "/v1/models/") {
+		h.serveModels(w, r, reqID, start)
 		return
 	}
 
@@ -66,34 +89,45 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().UTC(),
 	}
 
-	candidates, err := h.Pool.NextCandidates(r.Context(), max)
+	finish := func() {
+		reqLog.LatencyMs = time.Since(start).Milliseconds()
+		_ = h.logs().InsertRequestLog(context.Background(), reqLog)
+		if h.Metrics != nil {
+			h.Metrics.IncRequest(reqLog.StatusCode)
+		}
+	}
+
+	candidates, err := h.Pool.NextCandidatesForModel(r.Context(), max, clientModel)
 	if err != nil {
 		h.log().Error("pick keys", "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal_error", "key pool error")
 		reqLog.StatusCode = 500
 		reqLog.ErrorMessage = err.Error()
-		reqLog.LatencyMs = time.Since(start).Milliseconds()
-		_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+		finish()
 		return
 	}
 	if len(candidates) == 0 {
 		writeErr(w, http.StatusServiceUnavailable, "no_available_key", "no available API keys in pool")
 		reqLog.StatusCode = 503
 		reqLog.ErrorMessage = "no available API keys in pool"
-		reqLog.LatencyMs = time.Since(start).Milliseconds()
-		_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+		finish()
 		return
 	}
 
 	var lastStatus int
 	var lastBody []byte
+	var lastHdr http.Header
 	var lastKey store.APIKey
 	var lastErrMsg string
+	var lastMapped string
 	attempts := 0
 
 	for i, key := range candidates {
 		if i >= max {
 			break
+		}
+		if i > 0 && h.Metrics != nil {
+			h.Metrics.IncKeySwitch()
 		}
 		attempts++
 		lastKey = key
@@ -113,12 +147,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		lastMapped = mappedModel
+		reqLog.MappedModel = mappedModel
 
 		schedMsg := ""
 		if mappedModel != "" && mappedModel != clientModel {
 			schedMsg = "model " + clientModel + " → " + mappedModel
 		}
-		_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+		_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 			RequestID:   reqID,
 			Attempt:     attempts,
 			KeyID:       key.ID,
@@ -133,7 +169,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		attemptStart := time.Now()
 		status, respBody, hdr, err := h.forward(r.Context(), r, path, fwdBody, base, key.Key, stream, w)
-		lat := time.Since(attemptStart).Milliseconds()
+		lat := time.Since(attemptStart)
+		if h.Metrics != nil {
+			h.Metrics.ObserveUpstream(err == nil && status >= 200 && status < 300, lat)
+		}
+		latMs := lat.Milliseconds()
 
 		if err != nil {
 			cr := keypool.Classify(0, err.Error())
@@ -144,7 +184,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			lastStatus = 502
 			lastErrMsg = err.Error()
 			lastBody = []byte(fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()))
-			_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+			lastHdr = nil
+			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 				RequestID:   reqID,
 				Attempt:     attempts,
 				KeyID:       key.ID,
@@ -156,7 +197,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				StatusCode:  0,
 				Classify:    cr.Status,
 				Message:     cr.Message,
-				LatencyMs:   lat,
+				LatencyMs:   latMs,
 				CreatedAt:   time.Now().UTC(),
 			})
 			h.log().Warn("upstream transport error", "key_id", key.ID, "err", err, "request_id", reqID)
@@ -167,9 +208,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reqLog.KeyPrefix = key.KeyPrefix
 				reqLog.EndpointID = &key.EndpointID
 				reqLog.EndpointURL = base
+				reqLog.MappedModel = mappedModel
 				reqLog.ErrorMessage = err.Error()
-				reqLog.LatencyMs = time.Since(start).Milliseconds()
-				_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+				finish()
 				return
 			}
 			continue
@@ -180,19 +221,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			success := status >= 200 && status < 300
 			if success {
 				_ = h.Pool.RecordSuccess(context.Background(), key.ID)
-				_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+				_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-					Action: "success", StatusCode: status, LatencyMs: lat, CreatedAt: time.Now().UTC(),
+					Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 				})
 			} else {
 				cr := keypool.Classify(status, string(respBody))
 				_ = h.Pool.RecordFailure(context.Background(), key.ID, cr)
-				_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+				_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
 					Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
-					LatencyMs: lat, CreatedAt: time.Now().UTC(),
+					LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 				})
 			}
 			reqLog.StatusCode = status
@@ -202,24 +243,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reqLog.KeyPrefix = key.KeyPrefix
 			reqLog.EndpointID = &key.EndpointID
 			reqLog.EndpointURL = base
-			reqLog.LatencyMs = time.Since(start).Milliseconds()
-			_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+			reqLog.MappedModel = mappedModel
+			finish()
 			return
 		}
 
 		lastStatus = status
 		lastBody = respBody
+		lastHdr = hdr
 
 		if status >= 200 && status < 300 {
 			_ = h.Pool.RecordSuccess(r.Context(), key.ID)
-			_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 				RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 				EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-				Action: "success", StatusCode: status, LatencyMs: lat, CreatedAt: time.Now().UTC(),
+				Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 			})
 			copyHeaders(w, hdr)
 			w.Header().Set("X-Request-Id", reqID)
 			w.Header().Set("X-Gateway-Key-Id", fmt.Sprintf("%d", key.ID))
+			if mappedModel != "" && mappedModel != clientModel {
+				w.Header().Set("X-Gateway-Mapped-Model", mappedModel)
+			}
 			w.WriteHeader(status)
 			_, _ = w.Write(respBody)
 
@@ -230,8 +275,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reqLog.KeyPrefix = key.KeyPrefix
 			reqLog.EndpointID = &key.EndpointID
 			reqLog.EndpointURL = base
-			reqLog.LatencyMs = time.Since(start).Milliseconds()
-			_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+			reqLog.MappedModel = mappedModel
+			finish()
 			return
 		}
 
@@ -243,13 +288,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// Do not retry non-retryable or bad request (not key related)
 		if !cr.Retryable || (status == 400 && !strings.Contains(strings.ToLower(string(respBody)), "api key")) {
-			_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 				RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 				EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
 				Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
-				LatencyMs: lat, CreatedAt: time.Now().UTC(),
+				LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 			})
 			copyHeaders(w, hdr)
+			setRetryAfter(w, status, hdr)
 			w.Header().Set("X-Request-Id", reqID)
 			w.WriteHeader(status)
 			_, _ = w.Write(respBody)
@@ -259,9 +305,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reqLog.KeyPrefix = key.KeyPrefix
 			reqLog.EndpointID = &key.EndpointID
 			reqLog.EndpointURL = base
+			reqLog.MappedModel = mappedModel
 			reqLog.ErrorMessage = cr.Message
-			reqLog.LatencyMs = time.Since(start).Milliseconds()
-			_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+			finish()
 			return
 		}
 
@@ -269,11 +315,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if i+1 >= max || i+1 >= len(candidates) {
 			action = "fail_final"
 		}
-		_ = h.Store.InsertScheduleLog(context.Background(), store.ScheduleLog{
+		_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
 			RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 			EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
 			Action: action, StatusCode: status, Classify: cr.Status, Message: cr.Message,
-			LatencyMs: lat, CreatedAt: time.Now().UTC(),
+			LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 		})
 	}
 
@@ -282,11 +328,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reqLog.StatusCode = 502
 		reqLog.ErrorMessage = "all key attempts failed"
 		reqLog.Attempts = attempts
-		reqLog.LatencyMs = time.Since(start).Milliseconds()
-		_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+		reqLog.MappedModel = lastMapped
+		finish()
 		return
 	}
 	h.log().Warn("exhausted key switches", "last_key", lastKey.ID, "status", lastStatus, "request_id", reqID)
+	if lastHdr != nil {
+		copyHeaders(w, lastHdr)
+		setRetryAfter(w, lastStatus, lastHdr)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-Id", reqID)
 	w.Header().Set("X-Gateway-Key-Switches", fmt.Sprintf("%d", attempts))
@@ -296,14 +346,77 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reqLog.StatusCode = lastStatus
 	reqLog.Attempts = attempts
 	reqLog.ErrorMessage = lastErrMsg
+	reqLog.MappedModel = lastMapped
 	if lastKey.ID != 0 {
 		reqLog.KeyID = &lastKey.ID
 		reqLog.KeyPrefix = lastKey.KeyPrefix
 		reqLog.EndpointID = &lastKey.EndpointID
 		reqLog.EndpointURL = lastKey.EndpointURL
 	}
+	finish()
+}
+
+func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, reqID string, start time.Time) {
+	models, err := h.Store.ListGatewayModels(r.Context())
+	reqLog := store.RequestLog{
+		RequestID: reqID,
+		Method:    r.Method,
+		Path:      r.URL.Path,
+		ClientIP:  clientIP(r),
+		CreatedAt: time.Now().UTC(),
+	}
+	if err != nil {
+		writeErr(w, 500, "internal_error", err.Error())
+		reqLog.StatusCode = 500
+		reqLog.ErrorMessage = err.Error()
+		reqLog.LatencyMs = time.Since(start).Milliseconds()
+		_ = h.logs().InsertRequestLog(context.Background(), reqLog)
+		if h.Metrics != nil {
+			h.Metrics.IncRequest(500)
+		}
+		return
+	}
+	if models == nil {
+		models = []store.GatewayModel{}
+	}
+	data := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		data = append(data, map[string]any{
+			"id":       m.ID,
+			"object":   "model",
+			"owned_by": m.OwnedBy,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-Id", reqID)
+	w.WriteHeader(200)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"object": "list",
+		"data":   data,
+	})
+	reqLog.StatusCode = 200
+	reqLog.Success = true
 	reqLog.LatencyMs = time.Since(start).Milliseconds()
-	_ = h.Store.InsertRequestLog(context.Background(), reqLog)
+	_ = h.logs().InsertRequestLog(context.Background(), reqLog)
+	if h.Metrics != nil {
+		h.Metrics.IncRequest(200)
+	}
+}
+
+// setRetryAfter propagates or synthesizes Retry-After on 429 responses.
+func setRetryAfter(w http.ResponseWriter, status int, hdr http.Header) {
+	if status != 429 {
+		return
+	}
+	if hdr != nil {
+		if v := hdr.Get("Retry-After"); v != "" {
+			w.Header().Set("Retry-After", v)
+			return
+		}
+	}
+	if w.Header().Get("Retry-After") == "" {
+		w.Header().Set("Retry-After", "60")
+	}
 }
 
 func (h *Handler) forward(
@@ -493,6 +606,11 @@ func headersSent(w http.ResponseWriter) bool {
 
 func writeErr(w http.ResponseWriter, code int, errCode, msg string) {
 	w.Header().Set("Content-Type", "application/json")
+	if code == 429 {
+		if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "60")
+		}
+	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"error": map[string]any{
@@ -527,4 +645,13 @@ func NewHTTPClient(timeout time.Duration, maxConns int) *http.Client {
 		Transport: tr,
 		Timeout:   0,
 	}
+}
+
+// ParseRetryAfterSeconds is a helper for tests.
+func ParseRetryAfterSeconds(v string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 0
+	}
+	return n
 }

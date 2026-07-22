@@ -1,10 +1,16 @@
 package auth
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 	"strings"
 )
+
+// AccessKeyValidator validates client Bearer tokens for /v1.
+type AccessKeyValidator interface {
+	ValidateAccessKey(ctx context.Context, plain string) (bool, error)
+}
 
 func BearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
@@ -43,6 +49,39 @@ func RequireBearer(expected string, next http.Handler) http.Handler {
 	})
 }
 
+// RequireBearerMulti accepts either a legacy single expected token, or any enabled access key via validator.
+func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := BearerToken(r)
+		if tok == "" {
+			unauthorized(w)
+			return
+		}
+		if legacy != "" && equal(tok, legacy) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if v != nil {
+			ok, err := v.ValidateAccessKey(r.Context(), tok)
+			if err == nil && ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		unauthorized(w)
+	})
+}
+
+func unauthorized(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, map[string]any{
+		"error": map[string]any{
+			"message": "Invalid authentication credentials",
+			"type":    "invalid_request_error",
+			"code":    "invalid_api_key",
+		},
+	})
+}
+
 // AdminAuth accepts Authorization Bearer or X-Admin-Token header.
 func RequireAdmin(expected string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +89,7 @@ func RequireAdmin(expected string, next http.Handler) http.Handler {
 		if tok == "" {
 			tok = r.Header.Get("X-Admin-Token")
 		}
-		if !Equal(tok, expected) {
+		if !equal(tok, expected) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": "unauthorized",
 			})
