@@ -840,14 +840,15 @@ func (s *Store) PickCandidatesForModel(ctx context.Context, limit int, clientMod
 	orderExtra := ""
 	args := []any{now}
 	if clientModel != "" {
-		// Match: discovered model_id == client OR any map for this client on that endpoint / global with discovered target.
+		// Match: discovered model_id == client OR any map for this client (exact or "*"
+		// wildcard) on that endpoint / global with discovered target.
 		orderExtra = `,
   CASE WHEN EXISTS (
     SELECT 1 FROM discovered_models dm WHERE dm.endpoint_id = k.endpoint_id AND dm.model_id = ?
   ) THEN 0
   WHEN EXISTS (
     SELECT 1 FROM model_maps mm
-    WHERE mm.enabled = 1 AND mm.client_model = ?
+    WHERE mm.enabled = 1 AND (mm.client_model = ? OR mm.client_model = '*')
       AND (mm.endpoint_id = 0 OR mm.endpoint_id = k.endpoint_id)
       AND (
         EXISTS (SELECT 1 FROM discovered_models dm2 WHERE dm2.endpoint_id = k.endpoint_id AND dm2.model_id = mm.target_model)
@@ -1405,7 +1406,12 @@ WHERE m.id = ?`, id)
 }
 
 // ResolveModelMap returns target model for client model + endpoint.
-// Prefers endpoint-scoped rule, then global (endpoint_id=0). Empty if no map.
+// Priority (first hit wins):
+//  1. exact match, endpoint-scoped
+//  2. exact match, global (endpoint_id=0)
+//  3. client_model="*" wildcard, endpoint-scoped
+//  4. client_model="*" wildcard, global
+// Empty string if no map. "*" is a catch-all fallback, not a partial pattern.
 func (s *Store) ResolveModelMap(ctx context.Context, clientModel string, endpointID int64) (string, error) {
 	clientModel = strings.TrimSpace(clientModel)
 	if clientModel == "" {
@@ -1413,32 +1419,52 @@ func (s *Store) ResolveModelMap(ctx context.Context, clientModel string, endpoin
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// endpoint-specific first
-	if endpointID > 0 {
+
+	lookup := func(cm string, epID int64) (string, error) {
 		var target string
 		err := s.db.QueryRowContext(ctx, `
 SELECT target_model FROM model_maps
 WHERE enabled = 1 AND client_model = ? AND endpoint_id = ?
-LIMIT 1`, clientModel, endpointID).Scan(&target)
-		if err == nil && target != "" {
-			return target, nil
+LIMIT 1`, cm, epID).Scan(&target)
+		if err == sql.ErrNoRows {
+			return "", nil
 		}
-		if err != nil && err != sql.ErrNoRows {
+		if err != nil {
 			return "", err
 		}
+		return target, nil
 	}
-	var target string
-	err := s.db.QueryRowContext(ctx, `
-SELECT target_model FROM model_maps
-WHERE enabled = 1 AND client_model = ? AND endpoint_id = 0
-LIMIT 1`, clientModel).Scan(&target)
-	if err == sql.ErrNoRows {
-		return "", nil
+
+	// 1) exact + endpoint-scoped
+	if endpointID > 0 {
+		if t, err := lookup(clientModel, endpointID); err != nil {
+			return "", err
+		} else if t != "" {
+			return t, nil
+		}
 	}
-	if err != nil {
+	// 2) exact + global
+	if t, err := lookup(clientModel, 0); err != nil {
 		return "", err
+	} else if t != "" {
+		return t, nil
 	}
-	return target, nil
+	// 3–4) "*" wildcard fallback (skip if client already asked for literal "*")
+	if clientModel != "*" {
+		if endpointID > 0 {
+			if t, err := lookup("*", endpointID); err != nil {
+				return "", err
+			} else if t != "" {
+				return t, nil
+			}
+		}
+		if t, err := lookup("*", 0); err != nil {
+			return "", err
+		} else if t != "" {
+			return t, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *Store) CreateModelMap(ctx context.Context, clientModel, targetModel string, endpointID int64, note string) (*ModelMap, error) {
@@ -1598,7 +1624,8 @@ SELECT client_model FROM model_maps WHERE enabled = 1 ORDER BY id ASC`)
 			return nil, err
 		}
 		id = strings.TrimSpace(id)
-		if id == "" {
+		// "*" is a catch-all rewrite rule, not a listable public model id.
+		if id == "" || id == "*" {
 			continue
 		}
 		if _, ok := seen[id]; !ok {

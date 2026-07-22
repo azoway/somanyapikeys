@@ -962,7 +962,7 @@ function pageModels() {
           <div class="settings-grid" style="margin-bottom:14px">
             <div class="field">
               <label>客户端 Model</label>
-              <input class="input mono" id="map-client" placeholder="例如 gpt-4o / claude-3" />
+              <input class="input mono" id="map-client" placeholder="例如 gpt-4o / claude-3 / *（兜底）" />
             </div>
             <div class="field">
               <label>上游 Target Model</label>
@@ -982,12 +982,14 @@ function pageModels() {
           <details style="margin-top:14px">
             <summary class="muted" style="cursor:pointer;font-size:13px">批量导入映射（CSV）</summary>
             <div class="field" style="margin-top:10px">
-              <label>client_model,target_model[,endpoint_id][,note] 每行一条</label>
-              <textarea class="input mono" id="map-import-text" rows="4" placeholder="gpt-4o,meta/llama-3.1-8b-instruct,0,global alias"></textarea>
+              <label>client_model,target_model[,endpoint_id][,note] 每行一条（client_model 可用 * 兜底）</label>
+              <textarea class="input mono" id="map-import-text" rows="4" placeholder="gpt-4o,meta/llama-3.1-8b-instruct,0,global alias&#10;*,meta/llama-3.1-8b-instruct,0,default fallback"></textarea>
             </div>
             <button class="btn btn-secondary btn-sm" id="btn-map-import" style="margin-top:8px">批量导入</button>
           </details>
           <p class="muted" style="margin-top:10px;font-size:12px;line-height:1.5">
+            解析顺序：端点精确 → 全局精确 → 端点 <span class="code">*</span> → 全局 <span class="code">*</span> → 原样转发。
+            <span class="code">*</span> 为全量兜底（不是前缀通配），不会出现在 <span class="code">GET /v1/models</span>。
             请求日志记录客户端原始 model 与 mapped_model；调度日志在改写时标注 <span class="code">model A → B</span>。
           </p>
         </div>

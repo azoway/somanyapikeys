@@ -364,13 +364,24 @@ api.example.com {
 
 ## 模型映射
 
-解析顺序：
+解析顺序（命中即停）：
 
-1. **端点级**映射（匹配当前选用 Key 所属端点）  
-2. 否则 **全局**（`endpoint_id = 0`）  
-3. 无映射则原样转发客户端 `model`
+1. **端点级精确**映射（`client_model` 完全相等 + 当前 Key 所属端点）  
+2. **全局精确**（`endpoint_id = 0`）  
+3. **端点级通配符** `client_model = *`（该端点任意未精确命中的客户端 model）  
+4. **全局通配符** `client_model = *` + `endpoint_id = 0`  
+5. 无映射则 **原样转发** 客户端 `model`
 
-`GET /v1/models` 聚合：启用中的映射客户端 model + 已探测到的上游 model。
+`*` 是**整条兜底**（不是 `gpt-*` 这类前缀通配）。同一范围下精确规则永远优先于 `*`。
+
+`GET /v1/models` 聚合：启用中的映射客户端 model（**不含** `*`）+ 已探测到的上游 model。
+
+示例：把所有未单独配置的客户端 model 统一改写到某上游：
+
+| client_model | target_model | endpoint_id |
+|--------------|--------------|-------------|
+| `gpt-4o` | `meta/llama-3.1-70b-instruct` | `0`（精确） |
+| `*` | `meta/llama-3.1-8b-instruct` | `0`（兜底） |
 
 ---
 

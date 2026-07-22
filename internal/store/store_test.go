@@ -37,10 +37,47 @@ func TestModelMapResolve(t *testing.T) {
 	if err != nil || got != "meta/llama-3.1-8b-instruct" {
 		t.Fatalf("global fallback got=%q err=%v", got, err)
 	}
-	// unmapped
+	// unmapped (no wildcard yet)
 	got, err = st.ResolveModelMap(ctx, "unknown", epID)
 	if err != nil || got != "" {
 		t.Fatalf("unmapped got=%q", got)
+	}
+
+	// global "*" fallback
+	if _, err := st.CreateModelMap(ctx, "*", "fallback/global", 0, "wildcard global"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.ResolveModelMap(ctx, "unknown", epID)
+	if err != nil || got != "fallback/global" {
+		t.Fatalf("global * got=%q err=%v", got, err)
+	}
+	// exact still beats "*"
+	got, err = st.ResolveModelMap(ctx, "gpt-4o", epID)
+	if err != nil || got != "google/gemma" {
+		t.Fatalf("exact beats * got=%q err=%v", got, err)
+	}
+	// endpoint-scoped "*" beats global "*"
+	if _, err := st.CreateModelMap(ctx, "*", "fallback/scoped", epID, "wildcard scoped"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.ResolveModelMap(ctx, "other-model", epID)
+	if err != nil || got != "fallback/scoped" {
+		t.Fatalf("scoped * got=%q err=%v", got, err)
+	}
+	// other endpoint still uses global "*"
+	got, err = st.ResolveModelMap(ctx, "other-model", epID+99)
+	if err != nil || got != "fallback/global" {
+		t.Fatalf("other ep * got=%q err=%v", got, err)
+	}
+	// "*" must not appear in /v1/models list
+	gw, err := st.ListGatewayModels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range gw {
+		if m.ID == "*" {
+			t.Fatalf("wildcard must not be listed as public model")
+		}
 	}
 
 	models := []DiscoveredModel{{ModelID: "a"}, {ModelID: "b"}, {ModelID: ""}}
