@@ -16,7 +16,20 @@ import (
 type Store struct {
 	db *sql.DB
 	mu sync.RWMutex
+
+	// Short-lived cache for PickCandidatesForModel (hot path on every /v1 request).
+	// Invalidated on key/endpoint/model-map/discovery mutations.
+	candCacheMu sync.Mutex
+	candCache   map[string]candCacheEntry
 }
+
+type candCacheEntry struct {
+	at    time.Time
+	keys  []APIKey
+	limit int
+}
+
+const candidateCacheTTL = 2 * time.Second
 
 func Open(path string) (*Store, error) {
 	dir := filepath.Dir(path)
@@ -227,7 +240,10 @@ func (s *Store) ensureColumns() error {
 	// Backfill hashes for plaintext rows (encrypted rows without hash need re-import).
 	rows, err := s.db.Query(`SELECT id, key_value FROM api_keys WHERE key_hash = '' OR key_hash IS NULL`)
 	if err == nil {
-		type pair struct{ id int64; val string }
+		type pair struct {
+			id  int64
+			val string
+		}
 		var todo []pair
 		for rows.Next() {
 			var p pair
@@ -399,6 +415,7 @@ VALUES (?, ?, 0, 1, ?, ?)`, name, base, ts, ts)
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	s.invalidateCandidateCache()
 	return s.getEndpointUnlocked(ctx, id)
 }
 
@@ -437,6 +454,9 @@ func (s *Store) UpdateEndpoint(ctx context.Context, id int64, name *string, enab
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE endpoints SET name = ?, enabled = ?, updated_at = ? WHERE id = ?`,
 		n, enInt, fmtTime(nowUTC()), id)
+	if err == nil {
+		s.invalidateCandidateCache()
+	}
 	return err
 }
 
@@ -461,6 +481,9 @@ func (s *Store) DeleteEndpoint(ctx context.Context, id int64) error {
 		return fmt.Errorf("endpoint still has %d keys; reassign or delete them first", n)
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM endpoints WHERE id = ?`, id)
+	if err == nil {
+		s.invalidateCandidateCache()
+	}
 	return err
 }
 
@@ -579,6 +602,7 @@ ON CONFLICT(key_value) DO NOTHING`)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.invalidateCandidateCache()
 	return res, nil
 }
 
@@ -724,6 +748,7 @@ func (s *Store) SetEnabledByFilter(ctx context.Context, status string, enabled b
 	if err != nil {
 		return 0, err
 	}
+	s.invalidateCandidateCache()
 	return res.RowsAffected()
 }
 
@@ -750,6 +775,7 @@ func (s *Store) batchUpdateEnabled(ctx context.Context, ids []int64, enabled boo
 	if err != nil {
 		return 0, err
 	}
+	s.invalidateCandidateCache()
 	return res.RowsAffected()
 }
 
@@ -769,6 +795,7 @@ func (s *Store) DeleteKeys(ctx context.Context, ids []int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	s.invalidateCandidateCache()
 	return res.RowsAffected()
 }
 
@@ -779,6 +806,7 @@ func (s *Store) DeleteByStatus(ctx context.Context, status string) (int64, error
 	if err != nil {
 		return 0, err
 	}
+	s.invalidateCandidateCache()
 	return res.RowsAffected()
 }
 
@@ -823,11 +851,21 @@ func (s *Store) UpdateKey(ctx context.Context, id int64, label *string, enabled 
 	}
 	args = append(args, id)
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`UPDATE api_keys SET %s WHERE id = ?`, strings.Join(sets, ", ")), args...)
+	if err == nil {
+		s.invalidateCandidateCache()
+	}
 	return err
 }
 
 func (s *Store) UpdateLabel(ctx context.Context, id int64, label string) error {
 	return s.UpdateKey(ctx, id, &label, nil, nil, nil)
+}
+
+// invalidateCandidateCache drops cached key picks (call after pool-affecting writes).
+func (s *Store) invalidateCandidateCache() {
+	s.candCacheMu.Lock()
+	s.candCache = nil
+	s.candCacheMu.Unlock()
 }
 
 // PickCandidates returns enabled keys not in cooldown, ordered by priority then health.
@@ -838,14 +876,50 @@ func (s *Store) PickCandidates(ctx context.Context, limit int) ([]APIKey, error)
 }
 
 // PickCandidatesForModel prefers endpoints that can serve clientModel (via discovery or maps).
+// Results are cached briefly to reduce SQLite load under concurrent /v1 traffic.
 func (s *Store) PickCandidatesForModel(ctx context.Context, limit int, clientModel string) ([]APIKey, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if limit <= 0 {
 		limit = 20
 	}
-	now := fmtTime(nowUTC())
 	clientModel = strings.TrimSpace(clientModel)
+	cacheKey := fmt.Sprintf("%d|%s", limit, clientModel)
+
+	s.candCacheMu.Lock()
+	if s.candCache != nil {
+		if e, ok := s.candCache[cacheKey]; ok && time.Since(e.at) < candidateCacheTTL && e.limit == limit {
+			// Return a shallow copy so callers cannot mutate the cache slice header sharing.
+			out := make([]APIKey, len(e.keys))
+			copy(out, e.keys)
+			s.candCacheMu.Unlock()
+			return out, nil
+		}
+	}
+	s.candCacheMu.Unlock()
+
+	keys, err := s.pickCandidatesForModelUncached(ctx, limit, clientModel)
+	if err != nil {
+		return nil, err
+	}
+	s.candCacheMu.Lock()
+	if s.candCache == nil {
+		s.candCache = make(map[string]candCacheEntry, 8)
+	}
+	// Store copy; APIKey values include decrypted secrets in process memory (same as hot path).
+	stored := make([]APIKey, len(keys))
+	copy(stored, keys)
+	s.candCache[cacheKey] = candCacheEntry{at: time.Now(), keys: stored, limit: limit}
+	// Bound map size
+	if len(s.candCache) > 64 {
+		s.candCache = map[string]candCacheEntry{cacheKey: s.candCache[cacheKey]}
+	}
+	s.candCacheMu.Unlock()
+	return keys, nil
+}
+
+func (s *Store) pickCandidatesForModelUncached(ctx context.Context, limit int, clientModel string) ([]APIKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := fmtTime(nowUTC())
 
 	// Prefer endpoints that have the model when we have discovery data.
 	orderExtra := ""
@@ -1042,6 +1116,10 @@ func (s *Store) ApplyOutcome(ctx context.Context, id int64, o KeyOutcome) error 
 	args = append(args, id)
 	q := fmt.Sprintf(`UPDATE api_keys SET %s WHERE id = ?`, strings.Join(sets, ", "))
 	_, err := s.db.ExecContext(ctx, q, args...)
+	if err == nil {
+		// Cooldown / status / disable changes eligibility for the next pick.
+		s.invalidateCandidateCache()
+	}
 	return err
 }
 
@@ -1335,7 +1413,11 @@ VALUES (?, ?, ?, ?, ?, ?)`)
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateCandidateCache()
+	return nil
 }
 
 func (s *Store) ListDiscoveredModels(ctx context.Context, endpointID int64) ([]DiscoveredModel, error) {
@@ -1482,6 +1564,7 @@ WHERE m.id = ?`, id)
 //  2. exact match, global (endpoint_id=0)
 //  3. client_model="*" wildcard, endpoint-scoped
 //  4. client_model="*" wildcard, global
+//
 // Empty string if no map. "*" is a catch-all fallback, not a partial pattern.
 func (s *Store) ResolveModelMap(ctx context.Context, clientModel string, endpointID int64) (string, error) {
 	clientModel = strings.TrimSpace(clientModel)
@@ -1570,9 +1653,9 @@ VALUES (?, ?, ?, 1, ?, ?, ?)`, clientModel, targetModel, endpointID, note, ts, t
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	s.invalidateCandidateCache()
 	return s.getModelMapUnlocked(ctx, id)
 }
-
 
 // ModelMapImportItem is one row for batch map import.
 type ModelMapImportItem struct {
@@ -1664,6 +1747,7 @@ VALUES (?, ?, ?, 1, ?, ?, ?)`, cm, tm, ep, note, ts, ts)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.invalidateCandidateCache()
 	return res, nil
 }
 
@@ -1821,6 +1905,9 @@ WHERE id = ?`, tgt, ep, enI, nt, fmtTime(nowUTC()), id)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
 		return fmt.Errorf("mapping conflict for this client_model and endpoint")
 	}
+	if err == nil {
+		s.invalidateCandidateCache()
+	}
 	return err
 }
 
@@ -1835,6 +1922,7 @@ func (s *Store) DeleteModelMap(ctx context.Context, id int64) error {
 	if n == 0 {
 		return fmt.Errorf("not found")
 	}
+	s.invalidateCandidateCache()
 	return nil
 }
 

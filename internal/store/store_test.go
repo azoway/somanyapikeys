@@ -281,3 +281,38 @@ func TestImportListPick(t *testing.T) {
 		t.Fatal("should not delete system endpoint")
 	}
 }
+
+func TestPickCandidatesCache(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	eps, _ := st.ListEndpoints(ctx)
+	epID := eps[0].ID
+	if _, err := st.ImportKeys(ctx, ImportOpts{
+		Keys: []string{"nvapi-cache-test-key-aaaaaaaaaaaaaaaa"},
+		EndpointID: epID,
+		Priority: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.PickCandidatesForModel(ctx, 10, "m1")
+	if err != nil || len(a) == 0 {
+		t.Fatalf("first pick %v %d", err, len(a))
+	}
+	// disable key — without invalidation cache would still return it
+	ids := []int64{a[0].ID}
+	if _, err := st.SetEnabled(ctx, ids, false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.PickCandidatesForModel(ctx, 10, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("cache must invalidate after disable, got %d", len(b))
+	}
+}

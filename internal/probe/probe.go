@@ -34,7 +34,7 @@ type Worker struct {
 
 	enabled  atomic.Bool
 	running  atomic.Bool
-	smart    atomic.Bool // skip recently-valid keys on scheduled runs
+	smart    atomic.Bool  // skip recently-valid keys on scheduled runs
 	interval atomic.Int64 // nanoseconds
 	kick     chan struct{}
 }
@@ -202,29 +202,32 @@ func (w *Worker) runKeys(ctx context.Context, keys []store.APIKey) (*RunResult, 
 
 // ChatTestOpts configures a single-key interactive chat probe.
 type ChatTestOpts struct {
-	Model     string
-	Message   string
-	MaxTokens int
+	Model   string
+	Message string
+	// Messages enables multi-turn chat; when non-empty, overrides Message.
+	Messages    []map[string]string
+	MaxTokens   int
+	Temperature *float64
 	// UpdateStatus when true writes probe result into key pool status (default true for API callers).
 	UpdateStatus bool
 }
 
 // ChatTestResult is the detailed outcome of one chat probe for UI display.
 type ChatTestResult struct {
-	KeyID        int64  `json:"key_id"`
-	KeyPrefix    string `json:"key_prefix"`
-	EndpointID   int64  `json:"endpoint_id"`
-	EndpointURL  string `json:"endpoint_url"`
-	Model        string `json:"model"`
-	Message      string `json:"message"`
-	MaxTokens    int    `json:"max_tokens"`
-	OK           bool   `json:"ok"`
-	Status       string `json:"status"` // key status classification
-	StatusCode   int    `json:"status_code"`
-	LatencyMs    int64  `json:"latency_ms"`
-	Content      string `json:"content,omitempty"` // assistant reply when available
-	ErrorMessage string `json:"error_message,omitempty"`
-	ResponseBody string `json:"response_body,omitempty"` // truncated raw upstream body
+	KeyID         int64  `json:"key_id"`
+	KeyPrefix     string `json:"key_prefix"`
+	EndpointID    int64  `json:"endpoint_id"`
+	EndpointURL   string `json:"endpoint_url"`
+	Model         string `json:"model"`
+	Message       string `json:"message"`
+	MaxTokens     int    `json:"max_tokens"`
+	OK            bool   `json:"ok"`
+	Status        string `json:"status"` // key status classification
+	StatusCode    int    `json:"status_code"`
+	LatencyMs     int64  `json:"latency_ms"`
+	Content       string `json:"content,omitempty"` // assistant reply when available
+	ErrorMessage  string `json:"error_message,omitempty"`
+	ResponseBody  string `json:"response_body,omitempty"` // truncated raw upstream body
 	ResponseModel string `json:"response_model,omitempty"`
 }
 
@@ -247,16 +250,28 @@ func (w *Worker) ChatTest(ctx context.Context, keyID int64, opts ChatTestOpts) (
 	if model == "" {
 		model = DefaultProbeModel
 	}
-	msg := strings.TrimSpace(opts.Message)
-	if msg == "" {
-		msg = "ping"
+	msgs := opts.Messages
+	if len(msgs) == 0 {
+		msg := strings.TrimSpace(opts.Message)
+		if msg == "" {
+			msg = "ping"
+		}
+		msgs = []map[string]string{{"role": "user", "content": msg}}
+	}
+	// last user text for result summary
+	lastUser := ""
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i]["role"] == "user" {
+			lastUser = msgs[i]["content"]
+			break
+		}
 	}
 	maxTok := opts.MaxTokens
 	if maxTok <= 0 {
 		maxTok = 64
 	}
-	if maxTok > 2048 {
-		maxTok = 2048
+	if maxTok > 8192 {
+		maxTok = 8192
 	}
 
 	base := strings.TrimRight(k.EndpointURL, "/")
@@ -270,7 +285,7 @@ func (w *Worker) ChatTest(ctx context.Context, keyID int64, opts ChatTestOpts) (
 		EndpointID:  k.EndpointID,
 		EndpointURL: base,
 		Model:       model,
-		Message:     msg,
+		Message:     lastUser,
 		MaxTokens:   maxTok,
 	}
 
@@ -282,17 +297,23 @@ func (w *Worker) ChatTest(ctx context.Context, keyID int64, opts ChatTestOpts) (
 	if timeout < 45*time.Second {
 		timeout = 45 * time.Second
 	}
+	// multi-turn / larger max_tokens: allow up to 3 minutes
+	if timeout < 3*time.Minute {
+		timeout = 3 * time.Minute
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	payload, _ := json.Marshal(map[string]any{
-		"model": model,
-		"messages": []map[string]string{
-			{"role": "user", "content": msg},
-		},
+	bodyMap := map[string]any{
+		"model":      model,
+		"messages":   msgs,
 		"max_tokens": maxTok,
 		"stream":     false,
-	})
+	}
+	if opts.Temperature != nil {
+		bodyMap["temperature"] = *opts.Temperature
+	}
+	payload, _ := json.Marshal(bodyMap)
 
 	req, err := http.NewRequestWithContext(cctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {

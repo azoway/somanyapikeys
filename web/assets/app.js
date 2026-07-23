@@ -23,6 +23,7 @@ const I18N = {
     nav_keys: "Key列表",
     nav_import: "导入",
     nav_models: "模型",
+    nav_chat: "聊天",
     nav_probe: "探测",
     nav_logs: "日志",
     nav_settings: "设置",
@@ -35,6 +36,7 @@ const I18N = {
     title_import: "导入",
     title_endpoints: "API 端点",
     title_models: "模型",
+    title_chat: "聊天",
     title_probe: "探测",
     title_logs: "日志",
     title_settings: "设置",
@@ -78,6 +80,7 @@ const I18N = {
     nav_keys: "Keys",
     nav_import: "Import",
     nav_models: "Models",
+    nav_chat: "Chat",
     nav_probe: "Probe",
     nav_logs: "Logs",
     nav_settings: "Settings",
@@ -90,6 +93,7 @@ const I18N = {
     title_import: "Import",
     title_endpoints: "API Endpoints",
     title_models: "Models",
+    title_chat: "Chat",
     title_probe: "Probe",
     title_logs: "Logs",
     title_settings: "Settings",
@@ -173,6 +177,23 @@ const state = {
   rotatedAdminToken: null, // banner after rotate
   // single-key interactive test dialog
   keyTest: null, // { keyId, keyPrefix, endpointId, endpointName, model, message, maxTokens, running, result }
+  // admin chat page
+  chat: {
+    mode: localStorage.getItem("smak_chat_mode") || "gateway", // gateway | upstream
+    accessKeyId: Number(localStorage.getItem("smak_chat_ak") || 0) || 0,
+    upstreamKeyId: Number(localStorage.getItem("smak_chat_uk") || 0) || 0,
+    model: localStorage.getItem("smak_chat_model") || "",
+    temperature: Number(localStorage.getItem("smak_chat_temp") || 0.7),
+    maxTokens: Number(localStorage.getItem("smak_chat_max") || 1024),
+    stream: localStorage.getItem("smak_chat_stream") !== "0",
+    system: localStorage.getItem("smak_chat_system") || "",
+    input: "",
+    messages: [], // { role, content, meta? }
+    running: false,
+    abort: null,
+    lastMeta: null,
+    error: "",
+  },
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -294,6 +315,7 @@ function icon(name) {
     list: `<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>`,
     layers: `<path d="m12 2 9 4.5-9 4.5L3 6.5 12 2Zm0 9 9 4.5-9 4.5-9-4.5L12 11Z"/>`,
     cpu: `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3M20 9h3m-3 6h3"/>`,
+    chat: `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`,
     // Octocat mark (filled)
     github: `<path fill="currentColor" stroke="none" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3Z"/>`,
   };
@@ -390,6 +412,7 @@ function shell(title, bodyHTML) {
     { id: "keys", label: t("nav_keys"), ic: "key" },
     { id: "import", label: t("nav_import"), ic: "import" },
     { id: "models", label: t("nav_models"), ic: "cpu" },
+    { id: "chat", label: t("nav_chat"), ic: "chat" },
     { id: "probe", label: t("nav_probe"), ic: "radar" },
     { id: "logs", label: t("nav_logs"), ic: "list" },
     { id: "settings", label: t("nav_settings"), ic: "settings" },
@@ -455,10 +478,26 @@ function shell(title, bodyHTML) {
     </div>`;
 }
 
+function abortChatIfLeaving(nextPage) {
+  if (state.page === "chat" && nextPage !== "chat") {
+    if (state.chat?.abort) {
+      try {
+        state.chat.abort.abort();
+      } catch (_) {}
+      state.chat.abort = null;
+    }
+    if (state.chat) {
+      state.chat.running = false;
+    }
+  }
+}
+
 function bindShell() {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.page = btn.dataset.page;
+      const next = btn.dataset.page;
+      abortChatIfLeaving(next);
+      state.page = next;
       state.selected = new Set();
       render();
     });
@@ -1087,6 +1126,189 @@ function pageModels() {
     </div>`;
 }
 
+function chatPersistPrefs() {
+  const c = state.chat;
+  localStorage.setItem("smak_chat_mode", c.mode || "gateway");
+  localStorage.setItem("smak_chat_ak", String(c.accessKeyId || 0));
+  localStorage.setItem("smak_chat_uk", String(c.upstreamKeyId || 0));
+  localStorage.setItem("smak_chat_model", c.model || "");
+  localStorage.setItem("smak_chat_temp", String(c.temperature ?? 0.7));
+  localStorage.setItem("smak_chat_max", String(c.maxTokens || 1024));
+  localStorage.setItem("smak_chat_stream", c.stream ? "1" : "0");
+  localStorage.setItem("smak_chat_system", c.system || "");
+}
+
+function chatModelOptions() {
+  const ids = new Set();
+  (state.modelMaps || []).forEach((m) => {
+    if (m.client_model) ids.add(m.client_model);
+    if (m.target_model) ids.add(m.target_model);
+  });
+  (state.discoveredModels || []).forEach((m) => {
+    if (m.model_id) ids.add(m.model_id);
+  });
+  if (state.chat.model) ids.add(state.chat.model);
+  if (state.config?.probe_model) ids.add(state.config.probe_model);
+  // common defaults when discovery empty
+  ["deepseek-ai/deepseek-v4-flash", "meta/llama-3.1-8b-instruct"].forEach((m) => ids.add(m));
+  return [...ids].filter(Boolean).sort((a, b) => a.localeCompare(b));
+}
+
+function pageChat() {
+  const c = state.chat;
+  const en = lang === "en";
+  const isGateway = c.mode !== "upstream";
+  const akOpts = (state.accessKeys || [])
+    .filter((k) => k.enabled !== false)
+    .map((k) => {
+      const label = k.label ? `${k.label} · ${k.key_prefix}` : k.key_prefix;
+      return `<option value="${k.id}" ${Number(c.accessKeyId) === Number(k.id) ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  const ukOpts = (state.keys || [])
+    .filter((k) => k.enabled !== false)
+    .map((k) => {
+      const ep = k.endpoint_name || k.endpoint_url || "";
+      const label = `${k.key_prefix || "#" + k.id} · p${k.priority ?? 0}${ep ? " · " + ep : ""}`;
+      return `<option value="${k.id}" ${Number(c.upstreamKeyId) === Number(k.id) ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  const models = chatModelOptions();
+  const modelOpts = models
+    .map((m) => `<option value="${escapeAttr(m)}" ${c.model === m ? "selected" : ""}>${escapeHtml(m)}</option>`)
+    .join("");
+  const msgHTML =
+    !c.messages.length && !c.running
+      ? `<div class="chat-empty">
+          <div class="chat-empty-title">${en ? "Try the gateway live" : "在线试聊"}</div>
+          <div class="chat-empty-sub">${
+            en
+              ? "Gateway mode uses a client access key through full /v1 scheduling. Upstream mode pins one pool key."
+              : "「网关」模式用访问密钥走完整 /v1 调度；「单 Key」模式固定一把上游池 Key。"
+          }</div>
+        </div>`
+      : c.messages
+          .map((m, i) => {
+            const role = m.role || "user";
+            const meta = m.meta
+              ? `<div class="chat-meta">${escapeHtml(
+                  [
+                    m.meta.status != null ? `HTTP ${m.meta.status}` : "",
+                    m.meta.latency_ms != null ? `${m.meta.latency_ms}ms` : "",
+                    m.meta.key_prefix ? `key ${m.meta.key_prefix}` : m.meta.key_id ? `key#${m.meta.key_id}` : "",
+                    m.meta.attempts != null ? `attempts ${m.meta.attempts}` : "",
+                    m.meta.mapped_model ? `map→ ${m.meta.mapped_model}` : "",
+                    m.meta.capacity ? "capacity" : "",
+                    m.meta.request_id ? `rid ${m.meta.request_id}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                )}</div>`
+              : "";
+            return `<div class="chat-bubble chat-${role}" data-idx="${i}">
+              <div class="chat-role">${role === "assistant" ? (en ? "Assistant" : "助手") : role === "system" ? "System" : en ? "You" : "你"}</div>
+              <div class="chat-text">${escapeHtml(m.content || "")}</div>
+              ${meta}
+            </div>`;
+          })
+          .join("");
+
+  return `
+    <div class="chat-layout">
+      <aside class="chat-config panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">${en ? "Session" : "会话配置"}</div>
+            <div class="panel-sub">${en ? "Same path as real /v1 clients in gateway mode" : "网关模式与真实客户端调用路径一致"}</div>
+          </div>
+        </div>
+        <div class="panel-body chat-config-body">
+          <label class="field">
+            <span>${en ? "Mode" : "模式"}</span>
+            <select class="select" id="chat-mode">
+              <option value="gateway" ${isGateway ? "selected" : ""}>${en ? "Gateway (access key)" : "网关（访问密钥）"}</option>
+              <option value="upstream" ${!isGateway ? "selected" : ""}>${en ? "Upstream pool key" : "单上游 Key"}</option>
+            </select>
+          </label>
+          <label class="field" id="chat-ak-field" style="${isGateway ? "" : "display:none"}">
+            <span>${en ? "Access key" : "访问密钥"}</span>
+            <select class="select" id="chat-access-key">
+              <option value="0">${en ? "— select —" : "— 选择 —"}</option>
+              ${akOpts || `<option value="0" disabled>${en ? "No access keys" : "暂无访问密钥"}</option>`}
+            </select>
+          </label>
+          <label class="field" id="chat-uk-field" style="${isGateway ? "display:none" : ""}">
+            <span>${en ? "Upstream key" : "上游 Key"}</span>
+            <select class="select" id="chat-upstream-key">
+              <option value="0">${en ? "— select —" : "— 选择 —"}</option>
+              ${ukOpts || `<option value="0" disabled>${en ? "Load keys… open Keys page once if empty" : "列表为空时可先打开 Key 列表刷新"}</option>`}
+            </select>
+          </label>
+          <label class="field">
+            <span>${en ? "Model" : "模型"}</span>
+            <input class="input" id="chat-model" list="chat-model-list" placeholder="model id" value="${escapeAttr(c.model || "")}" />
+            <datalist id="chat-model-list">${modelOpts}</datalist>
+          </label>
+          <div class="chat-config-row">
+            <label class="field">
+              <span>temperature</span>
+              <input class="input" id="chat-temp" type="number" min="0" max="2" step="0.1" value="${escapeAttr(String(c.temperature ?? 0.7))}" />
+            </label>
+            <label class="field">
+              <span>max_tokens</span>
+              <input class="input" id="chat-max" type="number" min="1" max="8192" step="1" value="${escapeAttr(String(c.maxTokens || 1024))}" />
+            </label>
+          </div>
+          <label class="field chat-check" style="${isGateway ? "" : "opacity:0.45"}">
+            <input type="checkbox" id="chat-stream" ${c.stream && isGateway ? "checked" : ""} ${isGateway ? "" : "disabled"} />
+            <span>${en ? "Stream (SSE)" : "流式输出"} ${isGateway ? "" : en ? "— gateway only" : "— 仅网关模式"}</span>
+          </label>
+          <label class="field">
+            <span>${en ? "System prompt (optional)" : "System（可选）"}</span>
+            <textarea class="textarea" id="chat-system" rows="3" placeholder="You are a helpful assistant.">${escapeHtml(c.system || "")}</textarea>
+          </label>
+          <div class="chat-config-actions">
+            <button class="btn btn-secondary btn-sm" id="chat-clear" ${c.running ? "disabled" : ""}>${en ? "Clear chat" : "清空会话"}</button>
+          </div>
+          ${
+            c.lastMeta
+              ? `<div class="chat-last-meta mono">${escapeHtml(
+                  [
+                    c.lastMeta.status != null ? `last HTTP ${c.lastMeta.status}` : "",
+                    c.lastMeta.latency_ms != null ? `${c.lastMeta.latency_ms}ms` : "",
+                    c.lastMeta.key_prefix || "",
+                    c.lastMeta.request_id || "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                )}</div>`
+              : ""
+          }
+          ${c.error ? `<div class="chat-error">${escapeHtml(c.error)}</div>` : ""}
+        </div>
+      </aside>
+      <section class="chat-main panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">${en ? "Conversation" : "对话"}</div>
+            <div class="panel-sub">${c.messages.filter((m) => m.role !== "system").length} ${en ? "messages" : "条消息"}${c.running ? (en ? " · generating…" : " · 生成中…") : ""}</div>
+          </div>
+        </div>
+        <div class="chat-messages" id="chat-messages">${msgHTML}</div>
+        <div class="chat-composer">
+          <textarea class="textarea" id="chat-input" rows="3" placeholder="${en ? "Message… (Enter send, Shift+Enter newline)" : "输入消息… Enter 发送，Shift+Enter 换行"}" ${c.running ? "disabled" : ""}>${escapeHtml(c.input || "")}</textarea>
+          <div class="chat-composer-actions">
+            ${
+              c.running
+                ? `<button class="btn btn-danger btn-sm" id="chat-stop">${en ? "Stop" : "停止"}</button>`
+                : `<button class="btn btn-primary" id="chat-send">${icon("play")} ${en ? "Send" : "发送"}</button>`
+            }
+          </div>
+        </div>
+      </section>
+    </div>`;
+}
+
 function pageProbe() {
   const s = state.settings || {};
   const current = normalizeInterval(s.probe_interval || state.config?.probe_interval || "30m");
@@ -1674,13 +1896,31 @@ async function render() {
         }
       }
     }
-    if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models") await loadEndpoints();
+    if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models" || state.page === "chat") await loadEndpoints();
     if (state.page === "logs" || state.page === "reqlogs" || state.page === "schedlogs") {
       if (state.logTab === "schedule" || state.page === "schedlogs") await loadSchedLogs();
       else await loadReqLogs();
     }
-    if (state.page === "models") await loadModelsPage();
-    if (state.page === "dashboard") await loadAccessKeys();
+    if (state.page === "models" || state.page === "chat") await loadModelsPage();
+    if (state.page === "dashboard" || state.page === "chat") await loadAccessKeys();
+    if (state.page === "chat") {
+      // upstream mode needs pool keys; keep list fresh without resetting chat state
+      if (state.chat?.mode === "upstream" || !(state.keys || []).length) {
+        try {
+          await loadKeys();
+        } catch (_) {
+          /* optional */
+        }
+      }
+      if (!state.chat.model) {
+        const opts = chatModelOptions();
+        if (opts.length) state.chat.model = opts[0];
+      }
+      if (!state.chat.accessKeyId && (state.accessKeys || []).length) {
+        const first = state.accessKeys.find((k) => k.enabled !== false) || state.accessKeys[0];
+        if (first) state.chat.accessKeyId = first.id;
+      }
+    }
     if (state.page === "settings" || state.page === "probe") {
       state.settings = await api("/admin/api/settings");
     }
@@ -1706,6 +1946,7 @@ async function render() {
     import: t("title_import"),
     endpoints: t("title_endpoints"),
     models: t("title_models"),
+    chat: t("title_chat"),
     probe: t("title_probe"),
     logs: t("title_logs"),
     settings: t("title_settings"),
@@ -1717,6 +1958,7 @@ async function render() {
     import: pageImport,
     endpoints: pageEndpoints,
     models: pageModels,
+    chat: pageChat,
     probe: pageProbe,
     logs: pageLogs,
     settings: pageSettings,
@@ -2325,6 +2567,289 @@ function bindPage() {
           toast(err.message, "err");
         }
       });
+    });
+  }
+
+  if (state.page === "chat") {
+    const scrollChat = () => {
+      const el = $("#chat-messages");
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    queueMicrotask(scrollChat);
+
+    const syncChatFields = () => {
+      const c = state.chat;
+      c.mode = $("#chat-mode")?.value === "upstream" ? "upstream" : "gateway";
+      c.accessKeyId = Number($("#chat-access-key")?.value || 0);
+      c.upstreamKeyId = Number($("#chat-upstream-key")?.value || 0);
+      c.model = ($("#chat-model")?.value || "").trim();
+      c.temperature = Number($("#chat-temp")?.value ?? 0.7);
+      c.maxTokens = Number($("#chat-max")?.value || 1024);
+      c.stream = !!$("#chat-stream")?.checked && c.mode === "gateway";
+      c.system = ($("#chat-system")?.value || "").trim();
+      c.input = $("#chat-input")?.value || "";
+      chatPersistPrefs();
+    };
+
+    $("#chat-mode")?.addEventListener("change", async () => {
+      syncChatFields();
+      if (state.chat.mode === "upstream") {
+        try {
+          await loadKeys();
+        } catch (_) {}
+      }
+      render();
+    });
+    ["chat-access-key", "chat-upstream-key", "chat-model", "chat-temp", "chat-max", "chat-stream", "chat-system"].forEach((id) => {
+      $(`#${id}`)?.addEventListener("change", () => {
+        syncChatFields();
+      });
+    });
+    $("#chat-input")?.addEventListener("input", () => {
+      state.chat.input = $("#chat-input")?.value || "";
+    });
+    $("#chat-clear")?.addEventListener("click", () => {
+      if (state.chat.running) return;
+      state.chat.messages = [];
+      state.chat.error = "";
+      state.chat.lastMeta = null;
+      render();
+    });
+    $("#chat-stop")?.addEventListener("click", () => {
+      if (state.chat.abort) {
+        state.chat.abort.abort();
+      }
+    });
+
+    const extractAssistantText = (data) => {
+      if (!data) return "";
+      if (typeof data.content === "string" && data.content) return data.content;
+      const ch = data.choices?.[0];
+      if (!ch) return "";
+      if (ch.message?.content) return ch.message.content;
+      if (typeof ch.text === "string") return ch.text;
+      if (ch.delta?.content) return ch.delta.content;
+      return "";
+    };
+
+    const sendChat = async () => {
+      if (state.chat.running) return;
+      syncChatFields();
+      const c = state.chat;
+      const text = (c.input || "").trim();
+      if (!text) {
+        toast(lang === "en" ? "Enter a message" : "请输入消息", "err");
+        return;
+      }
+      if (!c.model) {
+        toast(lang === "en" ? "Select a model" : "请选择模型", "err");
+        return;
+      }
+      if (c.mode === "gateway" && !c.accessKeyId) {
+        toast(lang === "en" ? "Select an access key" : "请选择访问密钥", "err");
+        return;
+      }
+      if (c.mode === "upstream" && !c.upstreamKeyId) {
+        toast(lang === "en" ? "Select an upstream key" : "请选择上游 Key", "err");
+        return;
+      }
+
+      c.messages.push({ role: "user", content: text });
+      c.input = "";
+      c.error = "";
+      c.running = true;
+      const ac = new AbortController();
+      c.abort = ac;
+      // optimistic assistant placeholder for stream
+      const useStream = c.mode === "gateway" && c.stream;
+      if (useStream) {
+        c.messages.push({ role: "assistant", content: "" });
+      }
+      render();
+
+      const history = [];
+      if (c.system) history.push({ role: "system", content: c.system });
+      for (const m of c.messages) {
+        if (m.role === "assistant" && m.content === "" && useStream) continue; // skip empty placeholder
+        if (m.role === "user" || m.role === "assistant") {
+          history.push({ role: m.role, content: m.content });
+        }
+      }
+      // ensure last user is included (placeholder skip might have dropped nothing important)
+      if (!history.length || history[history.length - 1].role !== "user") {
+        history.push({ role: "user", content: text });
+      }
+
+      const body = {
+        mode: c.mode,
+        model: c.model,
+        messages: history,
+        max_tokens: c.maxTokens || 1024,
+        temperature: Number.isFinite(c.temperature) ? c.temperature : 0.7,
+        stream: useStream,
+      };
+      if (c.mode === "gateway") body.access_key_id = c.accessKeyId;
+      else body.upstream_key_id = c.upstreamKeyId;
+
+      const t0 = performance.now();
+      try {
+        if (useStream) {
+          const res = await fetch("/admin/api/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${state.token}`,
+              "X-Admin-Token": state.token,
+              Accept: "text/event-stream",
+            },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+          const meta = {
+            status: res.status,
+            request_id: res.headers.get("X-Request-Id") || "",
+            key_id: res.headers.get("X-Gateway-Key-Id") || "",
+            attempts: res.headers.get("X-Gateway-Key-Switches") || "",
+            mapped_model: res.headers.get("X-Gateway-Mapped-Model") || "",
+            capacity: res.headers.get("X-Gateway-Capacity") === "1",
+          };
+          if (!res.ok) {
+            const errText = await res.text();
+            let msg = errText;
+            try {
+              const j = JSON.parse(errText);
+              msg = j.error?.message || j.error || errText;
+              if (typeof msg === "object") msg = JSON.stringify(msg);
+            } catch (_) {}
+            // remove empty assistant bubble
+            if (c.messages.length && c.messages[c.messages.length - 1].role === "assistant" && !c.messages[c.messages.length - 1].content) {
+              c.messages.pop();
+            }
+            c.error = String(msg);
+            c.lastMeta = { ...meta, latency_ms: Math.round(performance.now() - t0) };
+            toast(String(msg).slice(0, 160), "err");
+          } else {
+            const reader = res.body.getReader();
+            const dec = new TextDecoder();
+            let buf = "";
+            let full = "";
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const parts = buf.split("\n");
+              buf = parts.pop() || "";
+              for (const line of parts) {
+                const s = line.trim();
+                if (!s.startsWith("data:")) continue;
+                const data = s.slice(5).trim();
+                if (data === "[DONE]") continue;
+                try {
+                  const j = JSON.parse(data);
+                  const delta = j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || "";
+                  if (delta) {
+                    full += delta;
+                    const last = c.messages[c.messages.length - 1];
+                    if (last?.role === "assistant") {
+                      last.content = full;
+                      // soft update without full re-render of shell
+                      const bubbles = document.querySelectorAll(".chat-bubble.chat-assistant .chat-text");
+                      const el = bubbles[bubbles.length - 1];
+                      if (el) el.textContent = full;
+                      const sub = document.querySelector(".chat-main .panel-sub");
+                      if (sub && c.running) {
+                        sub.textContent =
+                          `${c.messages.filter((m) => m.role !== "system").length} ${lang === "en" ? "messages" : "条消息"}` +
+                          (lang === "en" ? " · generating…" : " · 生成中…");
+                      }
+                      scrollChat();
+                    }
+                  }
+                } catch (_) {
+                  /* ignore partial json */
+                }
+              }
+            }
+            const last = c.messages[c.messages.length - 1];
+            if (last?.role === "assistant") {
+              last.content = full || last.content || "";
+              last.meta = { ...meta, latency_ms: Math.round(performance.now() - t0) };
+            }
+            c.lastMeta = last?.meta || meta;
+          }
+        } else {
+          const res = await fetch("/admin/api/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${state.token}`,
+              "X-Admin-Token": state.token,
+            },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+          const textBody = await res.text();
+          let data = null;
+          try {
+            data = textBody ? JSON.parse(textBody) : null;
+          } catch {
+            data = { raw: textBody };
+          }
+          const meta = {
+            status: res.status,
+            latency_ms: Math.round(performance.now() - t0),
+            request_id: res.headers.get("X-Request-Id") || "",
+            key_id: res.headers.get("X-Gateway-Key-Id") || data?.key_id || "",
+            key_prefix: data?.key_prefix || "",
+            attempts: res.headers.get("X-Gateway-Key-Switches") || "",
+            mapped_model: res.headers.get("X-Gateway-Mapped-Model") || "",
+            capacity: res.headers.get("X-Gateway-Capacity") === "1",
+          };
+          if (data?.latency_ms != null) meta.latency_ms = data.latency_ms;
+          c.lastMeta = meta;
+
+          if (!res.ok || (data && data.ok === false && !data.choices)) {
+            const msg =
+              data?.error?.message ||
+              data?.error_message ||
+              data?.error ||
+              textBody ||
+              res.statusText;
+            c.error = typeof msg === "string" ? msg : JSON.stringify(msg);
+            toast(String(c.error).slice(0, 160), "err");
+          } else {
+            const content = extractAssistantText(data) || data?.raw || "";
+            c.messages.push({
+              role: "assistant",
+              content: content || (lang === "en" ? "(empty response)" : "（空响应）"),
+              meta,
+            });
+          }
+        }
+      } catch (err) {
+        if (err.name === "AbortError") {
+          toast(lang === "en" ? "Stopped" : "已停止");
+          // keep partial assistant text
+        } else {
+          c.error = err.message || String(err);
+          toast(c.error, "err");
+          if (useStream && c.messages.length && c.messages[c.messages.length - 1].role === "assistant" && !c.messages[c.messages.length - 1].content) {
+            c.messages.pop();
+          }
+        }
+      } finally {
+        c.running = false;
+        c.abort = null;
+        render();
+      }
+    };
+
+    $("#chat-send")?.addEventListener("click", () => sendChat());
+    $("#chat-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendChat();
+      }
     });
   }
 

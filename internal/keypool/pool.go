@@ -13,7 +13,11 @@ type Config struct {
 	RateLimitCooldown   time.Duration
 	ServerErrorCooldown time.Duration
 	InvalidCooldown     time.Duration
-	AutoDisableInvalid  bool
+	// CapacityCooldown is used for upstream worker/capacity saturation
+	// (e.g. NVIDIA "Worker local total request limit"). Short by design:
+	// slots free quickly and parking all keys hurts more than it helps.
+	CapacityCooldown   time.Duration
+	AutoDisableInvalid bool
 }
 
 type Pool struct {
@@ -84,10 +88,27 @@ func (p *Pool) NextCandidatesForModel(ctx context.Context, n int, clientModel st
 type ClassifyResult struct {
 	Status         string
 	Retryable      bool
-	Cooldown        time.Duration
+	Cooldown       time.Duration
 	Disable        bool
 	Message        string
 	QuotaExhausted bool
+	// Capacity is true when the upstream is temporarily saturated
+	// (shared worker/concurrency limit), not when the key itself is bad.
+	// Callers should prefer same-key backoff / fail-fast over fan-out switch.
+	Capacity bool
+}
+
+// capacityHints matches NVIDIA NIM / similar "worker local total request limit" errors.
+var capacityHints = []string{
+	"resourceexhausted",
+	"resource exhausted",
+	"worker local total",
+	"local total request",
+	"request limit reached",
+	"concurrent request",
+	"too many concurrent",
+	"server is overloaded",
+	"capacity exceeded",
 }
 
 // Classify maps upstream HTTP status + body snippet to key fate.
@@ -115,6 +136,18 @@ func Classify(statusCode int, body string) ClassifyResult {
 			}
 		}
 		return false
+	}
+
+	// Capacity / worker saturation: treat as rate_limited + Capacity flag.
+	// Must run before generic 5xx so we do not park keys with ServerErrorCooldown
+	// or fan-out switches that only amplify load on a shared worker pool.
+	if statusCode == 429 || statusCode >= 500 || statusCode == 503 {
+		if hasAny(capacityHints) {
+			return ClassifyResult{
+				Status: store.StatusRateLimited, Retryable: true,
+				Message: msg, Capacity: true,
+			}
+		}
 	}
 
 	switch {
@@ -169,10 +202,10 @@ func Classify(statusCode int, body string) ClassifyResult {
 				Message: msg, QuotaExhausted: true, Disable: true,
 			}
 		}
-		if hasAny(rateHints) {
+		if hasAny(rateHints) || hasAny(capacityHints) {
 			return ClassifyResult{
 				Status: store.StatusRateLimited, Retryable: true,
-				Message: msg,
+				Message: msg, Capacity: hasAny(capacityHints),
 			}
 		}
 		return ClassifyResult{
@@ -245,6 +278,14 @@ func (p *Pool) RecordProbe(ctx context.Context, id int64, cr ClassifyResult, ok 
 }
 
 func (p *Pool) cooldownFor(cr ClassifyResult) time.Duration {
+	if cr.Capacity {
+		// Capacity is shared across keys on the same deployment. Parking every key
+		// empties the pool without freeing worker slots; optional short cooldown only.
+		if p.cfg.CapacityCooldown > 0 {
+			return p.cfg.CapacityCooldown
+		}
+		return 0
+	}
 	switch cr.Status {
 	case store.StatusRateLimited:
 		return p.cfg.RateLimitCooldown

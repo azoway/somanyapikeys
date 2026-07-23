@@ -22,6 +22,8 @@ func TestClassify(t *testing.T) {
 		{"quota_429", 429, `quota exceeded`, store.StatusExhausted, true},
 		{"payment", 402, `payment required`, store.StatusExhausted, true},
 		{"server", 503, `unavailable`, store.StatusError, true},
+		{"nvidia_capacity", 503, `ResourceExhausted: Worker local total request limit reached (48/48)`, store.StatusRateLimited, true},
+		{"capacity_429", 429, `worker local total request limit reached`, store.StatusRateLimited, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,5 +35,20 @@ func TestClassify(t *testing.T) {
 				t.Fatalf("retry want %v got %v", tc.retry, cr.Retryable)
 			}
 		})
+	}
+}
+
+func TestClassifyCapacityFlag(t *testing.T) {
+	cr := Classify(503, `{"error":{"message":"ResourceExhausted: Worker local total request limit reached (48/48)","type":"Service Unavailable","code":503}}`)
+	if !cr.Capacity {
+		t.Fatal("expected Capacity=true for NVIDIA worker limit")
+	}
+	if cr.Status != store.StatusRateLimited {
+		t.Fatalf("status want rate_limited got %s", cr.Status)
+	}
+	// Generic 503 must not be capacity.
+	cr2 := Classify(503, `service unavailable`)
+	if cr2.Capacity {
+		t.Fatal("generic 503 should not set Capacity")
 	}
 }

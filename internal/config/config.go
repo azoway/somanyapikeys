@@ -28,6 +28,17 @@ type Config struct {
 	RateLimitCooldown   time.Duration
 	ServerErrorCooldown time.Duration
 	InvalidCooldown     time.Duration
+	// CapacityCooldown: short park after worker/capacity saturation (not account quota).
+	CapacityCooldown time.Duration
+	// CapacitySameKeyRetries: extra attempts on the same key after capacity errors
+	// (total tries per key = 1 + retries). 0 = no same-key backoff.
+	CapacitySameKeyRetries int
+	// CapacityRetryBase: base delay for same-key capacity backoff (multiplied by attempt).
+	CapacityRetryBase time.Duration
+	// EndpointModelMaxInflight: max concurrent upstream calls per endpoint+model (0=off).
+	// Soft queue: wait up to EndpointModelInflightWait then 503 + Retry-After.
+	EndpointModelMaxInflight  int
+	EndpointModelInflightWait time.Duration
 
 	ProbeEnabled           bool
 	ProbeInterval          time.Duration
@@ -75,33 +86,38 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Listen:                 env("LISTEN", ":8080"),
-		Upstream:               strings.TrimRight(env("UPSTREAM", "https://integrate.api.nvidia.com/v1"), "/"),
-		GatewayToken:           gw,
-		AdminToken:             ad,
-		EnvGatewaySet:          gwSet,
-		EnvAdminSet:            adSet,
-		DBPath:                 env("DB_PATH", "./data/gateway.db"),
-		RetryMaxKeySwitches:    envInt("RETRY_MAX_KEY_SWITCHES", 5),
-		RateLimitCooldown:      envDuration("RATE_LIMIT_COOLDOWN", 60*time.Second),
-		ServerErrorCooldown:    envDuration("SERVER_ERROR_COOLDOWN", 10*time.Second),
-		InvalidCooldown:        envDuration("INVALID_COOLDOWN", 24*time.Hour),
-		ProbeEnabled:           envBool("PROBE_ENABLED", false),
-		ProbeInterval:          envDuration("PROBE_INTERVAL", 30*time.Minute),
-		ProbeConcurrency:       envInt("PROBE_CONCURRENCY", 10),
-		ProbeAutoDisable:       envBool("PROBE_AUTO_DISABLE", false),
-		ProbeTimeout:           envDuration("PROBE_TIMEOUT", 15*time.Second),
-		ProbeModel:             env("PROBE_MODEL", "meta/llama-3.1-8b-instruct"),
-		GlobalUpstreamMaxConns: envInt("GLOBAL_UPSTREAM_MAX_CONNS", 200),
-		LogCleanupEnabled:      envBool("LOG_CLEANUP_ENABLED", true),
-		LogCleanupInterval:     envDuration("LOG_CLEANUP_INTERVAL", time.Hour),
-		LogKeepRequest:         envInt("LOG_KEEP_REQUEST", 5000),
-		LogKeepSchedule:        envInt("LOG_KEEP_SCHEDULE", 15000),
-		CORSOrigins:            envCSV("CORS_ORIGINS", ""),
-		AllowPrivateEndpoints:  envBool("ALLOW_PRIVATE_ENDPOINTS", false),
-		KeyEncryptionSecret:    env("KEY_ENCRYPTION_SECRET", ""),
-		GatewayRateLimitPerMin: envInt("GATEWAY_RATE_LIMIT_PER_MIN", 0),
-		MetricsEnabled:         envBool("METRICS_ENABLED", true),
+		Listen:                    env("LISTEN", ":8080"),
+		Upstream:                  strings.TrimRight(env("UPSTREAM", "https://integrate.api.nvidia.com/v1"), "/"),
+		GatewayToken:              gw,
+		AdminToken:                ad,
+		EnvGatewaySet:             gwSet,
+		EnvAdminSet:               adSet,
+		DBPath:                    env("DB_PATH", "./data/gateway.db"),
+		RetryMaxKeySwitches:       envInt("RETRY_MAX_KEY_SWITCHES", 5),
+		RateLimitCooldown:         envDuration("RATE_LIMIT_COOLDOWN", 60*time.Second),
+		ServerErrorCooldown:       envDuration("SERVER_ERROR_COOLDOWN", 10*time.Second),
+		InvalidCooldown:           envDuration("INVALID_COOLDOWN", 24*time.Hour),
+		CapacityCooldown:          envDuration("CAPACITY_COOLDOWN", 0),
+		CapacitySameKeyRetries:    envInt("CAPACITY_SAME_KEY_RETRIES", 6),
+		CapacityRetryBase:         envDuration("CAPACITY_RETRY_BASE", time.Second),
+		EndpointModelMaxInflight:  envInt("ENDPOINT_MODEL_MAX_INFLIGHT", 32),
+		EndpointModelInflightWait: envDuration("ENDPOINT_MODEL_INFLIGHT_WAIT", 45*time.Second),
+		ProbeEnabled:              envBool("PROBE_ENABLED", false),
+		ProbeInterval:             envDuration("PROBE_INTERVAL", 30*time.Minute),
+		ProbeConcurrency:          envInt("PROBE_CONCURRENCY", 10),
+		ProbeAutoDisable:          envBool("PROBE_AUTO_DISABLE", false),
+		ProbeTimeout:              envDuration("PROBE_TIMEOUT", 15*time.Second),
+		ProbeModel:                env("PROBE_MODEL", "meta/llama-3.1-8b-instruct"),
+		GlobalUpstreamMaxConns:    envInt("GLOBAL_UPSTREAM_MAX_CONNS", 200),
+		LogCleanupEnabled:         envBool("LOG_CLEANUP_ENABLED", true),
+		LogCleanupInterval:        envDuration("LOG_CLEANUP_INTERVAL", time.Hour),
+		LogKeepRequest:            envInt("LOG_KEEP_REQUEST", 5000),
+		LogKeepSchedule:           envInt("LOG_KEEP_SCHEDULE", 15000),
+		CORSOrigins:               envCSV("CORS_ORIGINS", ""),
+		AllowPrivateEndpoints:     envBool("ALLOW_PRIVATE_ENDPOINTS", false),
+		KeyEncryptionSecret:       env("KEY_ENCRYPTION_SECRET", ""),
+		GatewayRateLimitPerMin:    envInt("GATEWAY_RATE_LIMIT_PER_MIN", 0),
+		MetricsEnabled:            envBool("METRICS_ENABLED", true),
 		// Default true: safe when whole site (incl. admin UI) is public behind reverse proxy.
 		MetricsAuth:        envBool("METRICS_AUTH", true),
 		AsyncLogs:          envBool("ASYNC_LOGS", true),
@@ -114,6 +130,18 @@ func Load() (*Config, error) {
 	}
 	if cfg.RetryMaxKeySwitches < 1 {
 		cfg.RetryMaxKeySwitches = 1
+	}
+	if cfg.CapacitySameKeyRetries < 0 {
+		cfg.CapacitySameKeyRetries = 0
+	}
+	if cfg.CapacityRetryBase < 0 {
+		cfg.CapacityRetryBase = 0
+	}
+	if cfg.EndpointModelMaxInflight < 0 {
+		cfg.EndpointModelMaxInflight = 0
+	}
+	if cfg.EndpointModelInflightWait < 0 {
+		cfg.EndpointModelInflightWait = 0
 	}
 	if cfg.ProbeConcurrency < 1 {
 		cfg.ProbeConcurrency = 1

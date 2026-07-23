@@ -110,6 +110,7 @@ func main() {
 		RateLimitCooldown:   cfg.RateLimitCooldown,
 		ServerErrorCooldown: cfg.ServerErrorCooldown,
 		InvalidCooldown:     cfg.InvalidCooldown,
+		CapacityCooldown:    cfg.CapacityCooldown,
 		AutoDisableInvalid:  cfg.ProbeAutoDisable,
 	})
 

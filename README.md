@@ -289,10 +289,15 @@ api.example.com {
 | `GATEWAY_TOKEN` | _(空)_ | 可选：首条访问密钥 / 遗留 `/v1` 回退；空则生成 `sk-gw-…` |
 | `KEY_ENCRYPTION_SECRET` | _(空 → 首次随机生成)_ | 落盘 AES-GCM；生成 `sk-enc-…` → `key_encryption.secret` + credentials |
 | `DB_PATH` | `./data/gateway.db` | SQLite 路径 |
-| `RETRY_MAX_KEY_SWITCHES` | `5` | 单请求最多换 Key 次数 |
+| `RETRY_MAX_KEY_SWITCHES` | `5` | 单请求最多换 Key 次数（账号/Key 级失败；**容量类错误不按此扫同端点 Key**） |
 | `RATE_LIMIT_COOLDOWN` | `60s` | 上游 429 冷却 |
 | `SERVER_ERROR_COOLDOWN` | `10s` | 上游 5xx 冷却 |
 | `INVALID_COOLDOWN` | `24h` | 判定失效后的冷却 |
+| `CAPACITY_COOLDOWN` | `0` | worker/容量饱和后 Key 冷却（默认 0：容量是端点共享，勿停车全部 Key） |
+| `CAPACITY_SAME_KEY_RETRIES` | `6` | 容量错误时同 Key 额外退避重试次数 |
+| `CAPACITY_RETRY_BASE` | `1s` | 同 Key 退避基数（× 第几次：1s、2s…，单次上限 8s） |
+| `ENDPOINT_MODEL_MAX_INFLIGHT` | `32` | 每端点+模型网关侧并发上限，`0`=关闭（防打爆上游 worker） |
+| `ENDPOINT_MODEL_INFLIGHT_WAIT` | `45s` | 槽位满时排队等待；超时返回 503 + `Retry-After` |
 | `PROBE_ENABLED` | `false` | 启动时开启定时探测 |
 | `PROBE_INTERVAL` | `30m` | 探测间隔（支持 `7d` / `365d` 等 day 单位） |
 | `PROBE_SMART` | `true` | 定时探测跳过近期 valid Key，优先问题 Key |

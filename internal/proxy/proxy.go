@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/azaslaq/somanyapikeys/internal/keypool"
@@ -26,6 +28,11 @@ type LogSink interface {
 	InsertScheduleLog(ctx context.Context, l store.ScheduleLog) error
 }
 
+var (
+	errInflightTimeout = errors.New("endpoint model inflight wait exceeded")
+	errInflightFull    = errors.New("endpoint model inflight full")
+)
+
 type Handler struct {
 	DefaultUpstream string
 	HTTPClient      *http.Client
@@ -34,9 +41,106 @@ type Handler struct {
 	Logs            LogSink
 	Metrics         *metrics.Registry
 	MaxSwitch       int
+	// CapacitySameKeyRetries: extra same-key attempts after capacity saturation.
+	CapacitySameKeyRetries int
+	// CapacityRetryBase: base delay for same-key capacity backoff.
+	CapacityRetryBase time.Duration
+	// EndpointModelMaxInflight limits concurrent upstream calls per endpoint+model (0=off).
+	EndpointModelMaxInflight int
+	// EndpointModelInflightWait is how long to queue for a slot (0=fail immediately if full).
+	EndpointModelInflightWait time.Duration
 	// StreamIncludeUsage injects stream_options.include_usage on streaming chat requests.
 	StreamIncludeUsage bool
 	Log                *slog.Logger
+
+	inflightOnce sync.Once
+	inflight     *endpointModelLimiter
+}
+
+func (h *Handler) limiter() *endpointModelLimiter {
+	h.inflightOnce.Do(func() {
+		if h.EndpointModelMaxInflight > 0 {
+			h.inflight = newEndpointModelLimiter(h.EndpointModelMaxInflight, h.EndpointModelInflightWait)
+		}
+	})
+	return h.inflight
+}
+
+// endpointModelLimiter soft-queues concurrent upstream calls per (endpoint, model).
+type endpointModelLimiter struct {
+	max  int
+	wait time.Duration
+	mu   sync.Mutex
+	ch   map[string]chan struct{}
+}
+
+func newEndpointModelLimiter(max int, wait time.Duration) *endpointModelLimiter {
+	return &endpointModelLimiter{
+		max:  max,
+		wait: wait,
+		ch:   make(map[string]chan struct{}),
+	}
+}
+
+func (l *endpointModelLimiter) acquire(ctx context.Context, key string) (release func(), err error) {
+	if l == nil || l.max <= 0 {
+		return func() {}, nil
+	}
+	l.mu.Lock()
+	slot, ok := l.ch[key]
+	if !ok {
+		slot = make(chan struct{}, l.max)
+		l.ch[key] = slot
+	}
+	l.mu.Unlock()
+
+	release = func() { <-slot }
+
+	// Fast path: free slot.
+	select {
+	case slot <- struct{}{}:
+		return release, nil
+	default:
+	}
+	if l.wait <= 0 {
+		return nil, errInflightFull
+	}
+
+	// Soft queue until slot frees, context cancels, or wait budget expires.
+	timer := time.NewTimer(l.wait)
+	defer timer.Stop()
+	select {
+	case slot <- struct{}{}:
+		return release, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errInflightTimeout
+	}
+}
+
+func inflightKey(endpointID int64, model string) string {
+	if model == "" {
+		model = "_"
+	}
+	return strconv.FormatInt(endpointID, 10) + "|" + model
+}
+
+// capacityBackoffDelay returns same-key wait for the n-th capacity hit (1-based).
+func capacityBackoffDelay(base time.Duration, hit, attempts int) time.Duration {
+	if base <= 0 {
+		base = time.Second
+	}
+	if hit < 1 {
+		hit = 1
+	}
+	delay := base * time.Duration(hit)
+	if delay > 8*time.Second {
+		delay = 8 * time.Second
+	}
+	// Light jitter: +0..25% from attempt counter (stable, no extra rand deps).
+	jitter := time.Duration(int64(delay) / 4 * int64(attempts%4) / 4)
+	return delay + jitter
 }
 
 func (h *Handler) logs() LogSink {
@@ -44,6 +148,10 @@ func (h *Handler) logs() LogSink {
 		return h.Logs
 	}
 	return h.Store
+}
+
+func (h *Handler) logSchedule(l store.ScheduleLog) {
+	_ = h.logs().InsertScheduleLog(context.Background(), l)
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -130,16 +238,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var lastKey store.APIKey
 	var lastErrMsg string
 	var lastMapped string
+	var lastCapacity bool
 	attempts := 0
+	sameKeyBudget := h.CapacitySameKeyRetries
+	if sameKeyBudget < 0 {
+		sameKeyBudget = 0
+	}
+	retryBase := h.CapacityRetryBase
+	if retryBase <= 0 {
+		retryBase = time.Second
+	}
 
-	for i, key := range candidates {
-		if i >= max {
-			break
-		}
+	for i := 0; i < len(candidates) && i < max; i++ {
+		key := candidates[i]
 		if i > 0 && h.Metrics != nil {
 			h.Metrics.IncKeySwitch()
 		}
-		attempts++
 		lastKey = key
 		base := strings.TrimRight(key.EndpointURL, "/")
 		if base == "" {
@@ -164,54 +278,194 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if mappedModel != "" && mappedModel != clientModel {
 			schedMsg = "model " + clientModel + " → " + mappedModel
 		}
-		_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
-			RequestID:   reqID,
-			Attempt:     attempts,
-			KeyID:       key.ID,
-			KeyPrefix:   key.KeyPrefix,
-			EndpointID:  key.EndpointID,
-			EndpointURL: base,
-			Priority:    key.Priority,
-			Action:      "selected",
-			Message:     schedMsg,
-			CreatedAt:   time.Now().UTC(),
-		})
 
-		attemptStart := time.Now()
-		status, respBody, hdr, err := h.forward(r.Context(), r, path, fwdBody, base, key.Key, stream, w)
-		lat := time.Since(attemptStart)
-		if h.Metrics != nil {
-			h.Metrics.ObserveUpstream(err == nil && status >= 200 && status < 300, lat)
-		}
-		latMs := lat.Milliseconds()
+		// Per-key loop: same-key backoff for capacity errors, then maybe switch.
+		// Note: capacity sleep is intentionally OUTSIDE inflight acquire so queued
+		// slots are not held during backoff.
+		capacityHits := 0
+		keySelectedLogged := false
+		for {
+			attempts++
+			// Log "selected" once per key pick — not on every capacity same-key retry
+			// (avoids schedule-log stampede under worker saturation).
+			if !keySelectedLogged {
+				h.logSchedule(store.ScheduleLog{
+					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+					Action: "selected", Message: schedMsg, CreatedAt: time.Now().UTC(),
+				})
+				keySelectedLogged = true
+			}
 
-		if err != nil {
-			cr := keypool.Classify(0, err.Error())
-			cr.Status = store.StatusError
-			cr.Retryable = true
-			cr.Message = err.Error()
+			// Soft queue so we do not stampede a shared worker pool (e.g. NIM 48 slots).
+			var release func()
+			if lim := h.limiter(); lim != nil && !stream {
+				var acqErr error
+				release, acqErr = lim.acquire(r.Context(), inflightKey(key.EndpointID, mappedModel))
+				if acqErr != nil {
+					msg := "upstream capacity: waiting for free slot timed out"
+					if errors.Is(acqErr, errInflightFull) {
+						msg = "upstream capacity: too many in-flight requests for this model"
+					} else if errors.Is(acqErr, context.Canceled) || errors.Is(acqErr, context.DeadlineExceeded) {
+						msg = acqErr.Error()
+					}
+					lastStatus = http.StatusServiceUnavailable
+					lastErrMsg = msg
+					lastBody = []byte(fmt.Sprintf(
+						`{"error":{"message":%q,"type":"gateway_error","code":"capacity_queued"}}`, msg))
+					lastHdr = http.Header{}
+					lastHdr.Set("Retry-After", "2")
+					lastCapacity = true
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "fail_final", StatusCode: 503, Classify: store.StatusRateLimited,
+						Message: msg, CreatedAt: time.Now().UTC(),
+					})
+					// Do not fan-out more keys — same endpoint is already saturated.
+					goto respondLast
+				}
+			}
+
+			attemptStart := time.Now()
+			status, respBody, hdr, err := h.forward(r.Context(), r, path, fwdBody, base, key.Key, stream, w)
+			if release != nil {
+				release()
+			}
+			lat := time.Since(attemptStart)
+			if h.Metrics != nil {
+				h.Metrics.ObserveUpstream(err == nil && status >= 200 && status < 300, lat)
+			}
+			latMs := lat.Milliseconds()
+
+			if err != nil {
+				cr := keypool.Classify(0, err.Error())
+				cr.Status = store.StatusError
+				cr.Retryable = true
+				cr.Message = err.Error()
+				_ = h.Pool.RecordFailure(r.Context(), key.ID, cr)
+				lastStatus = 502
+				lastErrMsg = err.Error()
+				lastBody = []byte(fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()))
+				lastHdr = nil
+				lastCapacity = false
+				h.logSchedule(store.ScheduleLog{
+					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+					Action: "fail_switch", StatusCode: 0, Classify: cr.Status, Message: cr.Message,
+					LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+				})
+				h.log().Warn("upstream transport error", "key_id", key.ID, "err", err, "request_id", reqID)
+				if stream && headersSent(w) {
+					reqLog.StatusCode = status
+					reqLog.Attempts = attempts
+					reqLog.KeyID = &key.ID
+					reqLog.KeyPrefix = key.KeyPrefix
+					reqLog.EndpointID = &key.EndpointID
+					reqLog.EndpointURL = base
+					reqLog.MappedModel = mappedModel
+					reqLog.ErrorMessage = err.Error()
+					finish()
+					return
+				}
+				break // next key
+			}
+
+			// Streaming success path: headers already written; usage parsed from SSE body if available.
+			if stream && status > 0 && headersSent(w) {
+				success := status >= 200 && status < 300
+				if success {
+					_ = h.Pool.RecordSuccess(context.Background(), key.ID)
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+					})
+				} else {
+					cr := keypool.Classify(status, string(respBody))
+					_ = h.Pool.RecordFailure(context.Background(), key.ID, cr)
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
+						LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+					})
+				}
+				reqLog.StatusCode = status
+				reqLog.Success = success
+				reqLog.Attempts = attempts
+				reqLog.KeyID = &key.ID
+				reqLog.KeyPrefix = key.KeyPrefix
+				reqLog.EndpointID = &key.EndpointID
+				reqLog.EndpointURL = base
+				reqLog.MappedModel = mappedModel
+				if pt, ct, tt := extractUsageFromSSE(respBody); tt > 0 || pt > 0 || ct > 0 {
+					reqLog.PromptTokens = pt
+					reqLog.CompletionTokens = ct
+					reqLog.TotalTokens = tt
+				}
+				finish()
+				return
+			}
+
+			lastStatus = status
+			lastBody = respBody
+			lastHdr = hdr
+
+			if status >= 200 && status < 300 {
+				_ = h.Pool.RecordSuccess(r.Context(), key.ID)
+				h.logSchedule(store.ScheduleLog{
+					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+					Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+				})
+				copyHeaders(w, hdr)
+				w.Header().Set("X-Request-Id", reqID)
+				w.Header().Set("X-Gateway-Key-Id", fmt.Sprintf("%d", key.ID))
+				if mappedModel != "" && mappedModel != clientModel {
+					w.Header().Set("X-Gateway-Mapped-Model", mappedModel)
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write(respBody)
+
+				reqLog.StatusCode = status
+				reqLog.Success = true
+				reqLog.Attempts = attempts
+				reqLog.KeyID = &key.ID
+				reqLog.KeyPrefix = key.KeyPrefix
+				reqLog.EndpointID = &key.EndpointID
+				reqLog.EndpointURL = base
+				reqLog.MappedModel = mappedModel
+				if pt, ct, tt := extractUsage(respBody); tt > 0 || pt > 0 || ct > 0 {
+					reqLog.PromptTokens = pt
+					reqLog.CompletionTokens = ct
+					reqLog.TotalTokens = tt
+				}
+				finish()
+				return
+			}
+
+			cr := keypool.Classify(status, string(respBody))
 			_ = h.Pool.RecordFailure(r.Context(), key.ID, cr)
-			lastStatus = 502
-			lastErrMsg = err.Error()
-			lastBody = []byte(fmt.Sprintf(`{"error":{"message":%q}}`, err.Error()))
-			lastHdr = nil
-			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
-				RequestID:   reqID,
-				Attempt:     attempts,
-				KeyID:       key.ID,
-				KeyPrefix:   key.KeyPrefix,
-				EndpointID:  key.EndpointID,
-				EndpointURL: base,
-				Priority:    key.Priority,
-				Action:      "fail_switch",
-				StatusCode:  0,
-				Classify:    cr.Status,
-				Message:     cr.Message,
-				LatencyMs:   latMs,
-				CreatedAt:   time.Now().UTC(),
-			})
-			h.log().Warn("upstream transport error", "key_id", key.ID, "err", err, "request_id", reqID)
-			if stream && headersSent(w) {
+			lastErrMsg = cr.Message
+			lastCapacity = cr.Capacity
+			h.log().Info("upstream non-2xx, maybe switch key",
+				"key_id", key.ID, "status", status, "classify", cr.Status,
+				"capacity", cr.Capacity, "attempt", attempts, "request_id", reqID)
+
+			// Do not retry non-retryable or bad request (not key related)
+			if !cr.Retryable || (status == 400 && !strings.Contains(strings.ToLower(string(respBody)), "api key")) {
+				h.logSchedule(store.ScheduleLog{
+					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+					Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
+					LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+				})
+				copyHeaders(w, hdr)
+				setRetryAfter(w, status, hdr, cr)
+				w.Header().Set("X-Request-Id", reqID)
+				w.WriteHeader(status)
+				_, _ = w.Write(respBody)
 				reqLog.StatusCode = status
 				reqLog.Attempts = attempts
 				reqLog.KeyID = &key.ID
@@ -219,130 +473,78 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reqLog.EndpointID = &key.EndpointID
 				reqLog.EndpointURL = base
 				reqLog.MappedModel = mappedModel
-				reqLog.ErrorMessage = err.Error()
+				reqLog.ErrorMessage = cr.Message
 				finish()
 				return
 			}
-			continue
-		}
 
-		// Streaming success path: headers already written; usage parsed from SSE body if available.
-		if stream && status > 0 && headersSent(w) {
-			success := status >= 200 && status < 300
-			if success {
-				_ = h.Pool.RecordSuccess(context.Background(), key.ID)
-				_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
+			// Capacity: same-key backoff first (slots free quickly; switching keys amplifies load).
+			if cr.Capacity && capacityHits < sameKeyBudget {
+				capacityHits++
+				sleepFor := capacityBackoffDelay(retryBase, capacityHits, attempts)
+				// One schedule row for the whole same-key capacity series (not per retry).
+				if capacityHits == 1 {
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "capacity_retry", StatusCode: status, Classify: cr.Status,
+						Message: fmt.Sprintf("same-key backoff up to %d retries (base %s, first wait %s)",
+							sameKeyBudget, retryBase, sleepFor),
+						LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+					})
+				}
+				select {
+				case <-r.Context().Done():
+					goto respondLast
+				case <-time.After(sleepFor):
+				}
+				continue // same key
+			}
+
+			// Capacity exhausted same-key budget: only switch to a *different* endpoint.
+			// Same endpoint / different key shares the same worker pool → skip.
+			if cr.Capacity {
+				nextIdx := -1
+				for j := i + 1; j < len(candidates) && j < max; j++ {
+					if candidates[j].EndpointID != key.EndpointID {
+						nextIdx = j
+						break
+					}
+				}
+				action := "fail_final"
+				if nextIdx >= 0 {
+					action = "fail_switch_endpoint"
+				}
+				h.logSchedule(store.ScheduleLog{
 					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-					Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
-				})
-			} else {
-				cr := keypool.Classify(status, string(respBody))
-				_ = h.Pool.RecordFailure(context.Background(), key.ID, cr)
-				_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
-					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
-					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-					Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
+					Action: action, StatusCode: status, Classify: cr.Status,
+					Message:   fmt.Sprintf("%s (capacity retries=%d)", cr.Message, capacityHits),
 					LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 				})
+				if nextIdx < 0 {
+					goto respondLast
+				}
+				// Jump to first candidate on another endpoint (preserve max switch budget via i).
+				i = nextIdx - 1
+				break
 			}
-			reqLog.StatusCode = status
-			reqLog.Success = success
-			reqLog.Attempts = attempts
-			reqLog.KeyID = &key.ID
-			reqLog.KeyPrefix = key.KeyPrefix
-			reqLog.EndpointID = &key.EndpointID
-			reqLog.EndpointURL = base
-			reqLog.MappedModel = mappedModel
-			if pt, ct, tt := extractUsageFromSSE(respBody); tt > 0 || pt > 0 || ct > 0 {
-				reqLog.PromptTokens = pt
-				reqLog.CompletionTokens = ct
-				reqLog.TotalTokens = tt
+
+			action := "fail_switch"
+			if i+1 >= max || i+1 >= len(candidates) {
+				action = "fail_final"
 			}
-			finish()
-			return
-		}
-
-		lastStatus = status
-		lastBody = respBody
-		lastHdr = hdr
-
-		if status >= 200 && status < 300 {
-			_ = h.Pool.RecordSuccess(r.Context(), key.ID)
-			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
+			h.logSchedule(store.ScheduleLog{
 				RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 				EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-				Action: "success", StatusCode: status, LatencyMs: latMs, CreatedAt: time.Now().UTC(),
-			})
-			copyHeaders(w, hdr)
-			w.Header().Set("X-Request-Id", reqID)
-			w.Header().Set("X-Gateway-Key-Id", fmt.Sprintf("%d", key.ID))
-			if mappedModel != "" && mappedModel != clientModel {
-				w.Header().Set("X-Gateway-Mapped-Model", mappedModel)
-			}
-			w.WriteHeader(status)
-			_, _ = w.Write(respBody)
-
-			reqLog.StatusCode = status
-			reqLog.Success = true
-			reqLog.Attempts = attempts
-			reqLog.KeyID = &key.ID
-			reqLog.KeyPrefix = key.KeyPrefix
-			reqLog.EndpointID = &key.EndpointID
-			reqLog.EndpointURL = base
-			reqLog.MappedModel = mappedModel
-			if pt, ct, tt := extractUsage(respBody); tt > 0 || pt > 0 || ct > 0 {
-				reqLog.PromptTokens = pt
-				reqLog.CompletionTokens = ct
-				reqLog.TotalTokens = tt
-			}
-			finish()
-			return
-		}
-
-		cr := keypool.Classify(status, string(respBody))
-		_ = h.Pool.RecordFailure(r.Context(), key.ID, cr)
-		lastErrMsg = cr.Message
-		h.log().Info("upstream non-2xx, maybe switch key",
-			"key_id", key.ID, "status", status, "classify", cr.Status, "attempt", attempts, "request_id", reqID)
-
-		// Do not retry non-retryable or bad request (not key related)
-		if !cr.Retryable || (status == 400 && !strings.Contains(strings.ToLower(string(respBody)), "api key")) {
-			_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
-				RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
-				EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-				Action: "fail_final", StatusCode: status, Classify: cr.Status, Message: cr.Message,
+				Action: action, StatusCode: status, Classify: cr.Status, Message: cr.Message,
 				LatencyMs: latMs, CreatedAt: time.Now().UTC(),
 			})
-			copyHeaders(w, hdr)
-			setRetryAfter(w, status, hdr)
-			w.Header().Set("X-Request-Id", reqID)
-			w.WriteHeader(status)
-			_, _ = w.Write(respBody)
-			reqLog.StatusCode = status
-			reqLog.Attempts = attempts
-			reqLog.KeyID = &key.ID
-			reqLog.KeyPrefix = key.KeyPrefix
-			reqLog.EndpointID = &key.EndpointID
-			reqLog.EndpointURL = base
-			reqLog.MappedModel = mappedModel
-			reqLog.ErrorMessage = cr.Message
-			finish()
-			return
+			break // next key (account/key-level failure)
 		}
-
-		action := "fail_switch"
-		if i+1 >= max || i+1 >= len(candidates) {
-			action = "fail_final"
-		}
-		_ = h.logs().InsertScheduleLog(context.Background(), store.ScheduleLog{
-			RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
-			EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-			Action: action, StatusCode: status, Classify: cr.Status, Message: cr.Message,
-			LatencyMs: latMs, CreatedAt: time.Now().UTC(),
-		})
 	}
 
+respondLast:
 	if lastStatus == 0 {
 		writeErr(w, http.StatusBadGateway, "upstream_error", "all key attempts failed")
 		reqLog.StatusCode = 502
@@ -352,14 +554,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		finish()
 		return
 	}
-	h.log().Warn("exhausted key switches", "last_key", lastKey.ID, "status", lastStatus, "request_id", reqID)
+	h.log().Warn("exhausted key switches", "last_key", lastKey.ID, "status", lastStatus,
+		"capacity", lastCapacity, "request_id", reqID)
 	if lastHdr != nil {
 		copyHeaders(w, lastHdr)
-		setRetryAfter(w, lastStatus, lastHdr)
 	}
+	cr := keypool.ClassifyResult{Capacity: lastCapacity, Status: store.StatusRateLimited}
+	if lastCapacity {
+		cr.Status = store.StatusRateLimited
+	}
+	setRetryAfter(w, lastStatus, lastHdr, cr)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-Id", reqID)
 	w.Header().Set("X-Gateway-Key-Switches", fmt.Sprintf("%d", attempts))
+	if lastCapacity {
+		w.Header().Set("X-Gateway-Capacity", "1")
+	}
 	w.WriteHeader(lastStatus)
 	_, _ = w.Write(lastBody)
 
@@ -423,19 +633,27 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, reqID stri
 	}
 }
 
-// setRetryAfter propagates or synthesizes Retry-After on 429 responses.
-func setRetryAfter(w http.ResponseWriter, status int, hdr http.Header) {
-	if status != 429 {
-		return
-	}
+// setRetryAfter propagates or synthesizes Retry-After for 429 and capacity 503.
+func setRetryAfter(w http.ResponseWriter, status int, hdr http.Header, cr keypool.ClassifyResult) {
+	// Propagate upstream Retry-After when present (any status).
 	if hdr != nil {
 		if v := hdr.Get("Retry-After"); v != "" {
 			w.Header().Set("Retry-After", v)
 			return
 		}
 	}
-	if w.Header().Get("Retry-After") == "" {
+	if w.Header().Get("Retry-After") != "" {
+		return
+	}
+	switch {
+	case cr.Capacity || (status == 503 && cr.Status == store.StatusRateLimited):
+		// Capacity slots free quickly; short backoff is better than 60s.
+		w.Header().Set("Retry-After", "2")
+	case status == 429:
 		w.Header().Set("Retry-After", "60")
+	case status == 503:
+		// Generic upstream unavailability — brief retry hint for clients.
+		w.Header().Set("Retry-After", "5")
 	}
 }
 

@@ -44,15 +44,19 @@ func New(opts Options) http.Handler {
 
 	client := proxy.NewHTTPClient(0, opts.Config.GlobalUpstreamMaxConns)
 	ph := &proxy.Handler{
-		DefaultUpstream:    opts.Config.Upstream,
-		HTTPClient:         client,
-		Pool:               opts.Pool,
-		Store:              opts.Store,
-		Logs:               opts.Logs,
-		Metrics:            opts.Metrics,
-		MaxSwitch:          opts.Config.RetryMaxKeySwitches,
-		StreamIncludeUsage: opts.Config.StreamIncludeUsage,
-		Log:                log,
+		DefaultUpstream:           opts.Config.Upstream,
+		HTTPClient:                client,
+		Pool:                      opts.Pool,
+		Store:                     opts.Store,
+		Logs:                      opts.Logs,
+		Metrics:                   opts.Metrics,
+		MaxSwitch:                 opts.Config.RetryMaxKeySwitches,
+		CapacitySameKeyRetries:    opts.Config.CapacitySameKeyRetries,
+		CapacityRetryBase:         opts.Config.CapacityRetryBase,
+		EndpointModelMaxInflight:  opts.Config.EndpointModelMaxInflight,
+		EndpointModelInflightWait: opts.Config.EndpointModelInflightWait,
+		StreamIncludeUsage:        opts.Config.StreamIncludeUsage,
+		Log:                       log,
 	}
 
 	// Per-access-key RPM must run *after* auth (context has AccessKeyAuth).
@@ -106,6 +110,8 @@ func New(opts Options) http.Handler {
 		LogClean:  opts.LogClean,
 		ModelSync: opts.ModelSync,
 		Config:    opts.Config,
+		// Full /v1 stack so admin chat exercises real client path (access key + pool).
+		Proxy: proxyHandler,
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
