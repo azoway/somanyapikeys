@@ -74,7 +74,7 @@ type Stats struct {
 	ProbeEnabled     bool             `json:"probe_enabled"`
 	ProbeAutoDisable bool             `json:"probe_auto_disable"`
 	LastProbeAt      *time.Time       `json:"last_probe_at,omitempty"`
-	// Token usage aggregated from request_logs (OpenAI-compatible usage).
+	// Lifetime token usage (running totals in meta; survives log trimming).
 	PromptTokens     int64 `json:"prompt_tokens"`
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
@@ -85,7 +85,7 @@ type Stats struct {
 	PromptTokens7d      int64 `json:"prompt_tokens_7d"`
 	CompletionTokens7d  int64 `json:"completion_tokens_7d"`
 	TotalTokens7d       int64 `json:"total_tokens_7d"`
-	// Top models by total_tokens (lifetime in retained logs).
+	// Top models by total_tokens over the last 7 days.
 	TopModels []TokenByModel `json:"top_models,omitempty"`
 }
 

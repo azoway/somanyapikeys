@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,11 +14,12 @@ type AsyncLogWriter struct {
 	enabled bool
 	log     *slog.Logger
 
-	reqCh  chan RequestLog
-	schCh  chan ScheduleLog
-	wg     sync.WaitGroup
-	once   sync.Once
-	closed chan struct{}
+	reqCh   chan RequestLog
+	schCh   chan ScheduleLog
+	wg      sync.WaitGroup
+	once    sync.Once
+	closed  chan struct{}
+	stopped atomic.Bool // set in Close; post-Close inserts go straight to the store
 }
 
 func NewAsyncLogWriter(st *Store, enabled bool, log *slog.Logger) *AsyncLogWriter {
@@ -44,7 +46,7 @@ func (w *AsyncLogWriter) Enabled() bool {
 }
 
 func (w *AsyncLogWriter) InsertRequestLog(ctx context.Context, l RequestLog) error {
-	if w == nil || !w.enabled {
+	if w == nil || !w.enabled || w.stopped.Load() {
 		return w.store.InsertRequestLog(ctx, l)
 	}
 	select {
@@ -57,7 +59,7 @@ func (w *AsyncLogWriter) InsertRequestLog(ctx context.Context, l RequestLog) err
 }
 
 func (w *AsyncLogWriter) InsertScheduleLog(ctx context.Context, l ScheduleLog) error {
-	if w == nil || !w.enabled {
+	if w == nil || !w.enabled || w.stopped.Load() {
 		return w.store.InsertScheduleLog(ctx, l)
 	}
 	select {
@@ -111,12 +113,16 @@ sched:
 	}
 }
 
-// Close flushes remaining buffered logs.
+// Close flushes remaining buffered logs. Later Insert* calls write to the
+// store synchronously instead of enqueueing into channels nobody consumes.
 func (w *AsyncLogWriter) Close() {
 	if w == nil || !w.enabled {
 		return
 	}
 	w.once.Do(func() {
+		// Divert new inserts before stopping the consumer so they cannot be
+		// parked in the channels after the final drain.
+		w.stopped.Store(true)
 		close(w.closed)
 		w.wg.Wait()
 	})

@@ -269,8 +269,9 @@ func TestImportListPick(t *testing.T) {
 		t.Fatalf("sched logs n=%d err=%v", sn, err)
 	}
 
-	// custom endpoint
-	ep, err := st.CreateEndpoint(ctx, "Custom", "https://api.example.com/v1")
+	// custom endpoint (public IP literal: no DNS dependency now that
+	// unresolvable hosts fail closed)
+	ep, err := st.CreateEndpoint(ctx, "Custom", "https://8.8.8.8/v1")
 	if err != nil {
 		t.Fatal(err)
 	}

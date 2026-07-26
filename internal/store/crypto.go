@@ -27,10 +27,103 @@ type KeyCrypt struct {
 	gcm cipher.AEAD
 }
 
-var (
-	globalCrypt   *KeyCrypt
-	globalCryptMu sync.RWMutex
-)
+// cryptoState is mutable at-rest encryption config. Stores opened via plain
+// Open share defaultCrypto (configured by the deprecated package-level
+// SetKeyEncryptionSecret); OpenWithOptions gives a store its own instance.
+type cryptoState struct {
+	mu    sync.RWMutex
+	crypt *KeyCrypt
+}
+
+var defaultCrypto = &cryptoState{}
+
+func (c *cryptoState) configure(secret string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if strings.TrimSpace(secret) == "" {
+		c.crypt = nil
+		return nil
+	}
+	// Unsalted SHA-256 derivation is kept for compatibility: existing DBs must
+	// keep decrypting. Weak-passphrase warning happens in BootstrapKeyEncryption.
+	sum := sha256.Sum256([]byte(secret))
+	block, err := aes.NewCipher(sum[:])
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	c.crypt = &KeyCrypt{gcm: gcm}
+	return nil
+}
+
+func (c *cryptoState) get() *KeyCrypt {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.crypt
+}
+
+func (c *cryptoState) seal(plain string) (string, error) {
+	kc := c.get()
+	if kc == nil {
+		return plain, nil
+	}
+	nonce := make([]byte, kc.gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	out := kc.gcm.Seal(nonce, nonce, []byte(plain), nil)
+	return encPrefix + base64.RawStdEncoding.EncodeToString(out), nil
+}
+
+func (c *cryptoState) open(stored string) (string, error) {
+	if !strings.HasPrefix(stored, encPrefix) {
+		return stored, nil
+	}
+	kc := c.get()
+	if kc == nil {
+		return "", fmt.Errorf("encrypted key present but KEY_ENCRYPTION_SECRET is not set")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, encPrefix))
+	if err != nil {
+		return "", fmt.Errorf("decode encrypted key: %w", err)
+	}
+	ns := kc.gcm.NonceSize()
+	if len(raw) < ns {
+		return "", fmt.Errorf("encrypted key too short")
+	}
+	plain, err := kc.gcm.Open(nil, raw[:ns], raw[ns:], nil)
+	if err != nil {
+		return "", fmt.Errorf("decrypt key: %w", err)
+	}
+	return string(plain), nil
+}
+
+// cryptoRef returns this store's crypto state (process default when unset,
+// e.g. zero-value Stores in tests).
+func (s *Store) cryptoRef() *cryptoState {
+	if s.crypto != nil {
+		return s.crypto
+	}
+	return defaultCrypto
+}
+
+// SetKeyEncryptionSecret configures at-rest encryption for this store.
+// Empty secret disables encryption. Note: stores opened via plain Open share
+// the process-wide default state; use OpenWithOptions for isolation.
+func (s *Store) SetKeyEncryptionSecret(secret string) error {
+	return s.cryptoRef().configure(secret)
+}
+
+// EncryptionEnabled reports whether at-rest encryption is active for this store.
+func (s *Store) EncryptionEnabled() bool {
+	return s.cryptoRef().get() != nil
+}
+
+func (s *Store) sealKey(plain string) (string, error)  { return s.cryptoRef().seal(plain) }
+func (s *Store) openKey(stored string) (string, error) { return s.cryptoRef().open(stored) }
 
 // EncryptionBootstrap is the result of resolving KEY_ENCRYPTION_SECRET.
 type EncryptionBootstrap struct {
@@ -53,6 +146,27 @@ func KeyEncryptionSecretPath(dbPath string) string {
 		dir = "./data"
 	}
 	return filepath.Join(dir, KeyEncryptionSecretFile)
+}
+
+// weakSecretLen is the minimum passphrase length before a warning: the AES key
+// is unsalted SHA-256 of the passphrase (kept for DB compatibility), so a short
+// secret makes at-rest encryption brute-forceable.
+const weakSecretLen = 24
+
+// WeakKeyEncryptionSecret reports whether a user-supplied secret is too short
+// for comfort given the unsalted SHA-256 derivation. Empty (= encryption off)
+// is not "weak".
+func WeakKeyEncryptionSecret(secret string) bool {
+	secret = strings.TrimSpace(secret)
+	return secret != "" && len(secret) < weakSecretLen
+}
+
+func warnIfWeakEncryptionSecret(log *slog.Logger, source, secret string) {
+	if !WeakKeyEncryptionSecret(secret) {
+		return
+	}
+	log.Warn("KEY_ENCRYPTION_SECRET is shorter than 24 characters; the AES key is unsalted SHA-256 of the passphrase, so at-rest encryption is brute-forceable — switch to a long random secret",
+		"source", source, "length", len(strings.TrimSpace(secret)))
 }
 
 // BootstrapKeyEncryption resolves the at-rest encryption secret:
@@ -79,6 +193,7 @@ func BootstrapKeyEncryption(dbPath, envSecret string, log *slog.Logger) (Encrypt
 	if envSecret != "" {
 		out.Secret = envSecret
 		out.FromEnv = true
+		warnIfWeakEncryptionSecret(log, "env", envSecret)
 		// Persist for restarts without env (local convenience); do not overwrite a different existing file.
 		if b, err := os.ReadFile(filePath); err == nil {
 			existing := strings.TrimSpace(string(b))
@@ -106,6 +221,7 @@ func BootstrapKeyEncryption(dbPath, envSecret string, log *slog.Logger) (Encrypt
 		if sec != "" {
 			out.Secret = sec
 			out.FromFile = true
+			warnIfWeakEncryptionSecret(log, "file", sec)
 			_ = os.Chmod(filePath, 0o600)
 			return out, nil
 		}
@@ -132,73 +248,34 @@ func BootstrapKeyEncryption(dbPath, envSecret string, log *slog.Logger) (Encrypt
 
 // SetKeyEncryptionSecret configures at-rest encryption from a passphrase.
 // Empty secret disables encryption (plaintext storage).
+//
+// Deprecated: configures the process-wide default state shared by stores
+// opened via plain Open. Prefer OpenWithOptions or (*Store).SetKeyEncryptionSecret.
 func SetKeyEncryptionSecret(secret string) error {
-	globalCryptMu.Lock()
-	defer globalCryptMu.Unlock()
-	if strings.TrimSpace(secret) == "" {
-		globalCrypt = nil
-		return nil
-	}
-	sum := sha256.Sum256([]byte(secret))
-	block, err := aes.NewCipher(sum[:])
-	if err != nil {
-		return err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
-	globalCrypt = &KeyCrypt{gcm: gcm}
-	return nil
-}
-
-func getCrypt() *KeyCrypt {
-	globalCryptMu.RLock()
-	defer globalCryptMu.RUnlock()
-	return globalCrypt
+	return defaultCrypto.configure(secret)
 }
 
 // SealKey encrypts a raw API key for storage when encryption is enabled.
+//
+// Deprecated: uses the process-wide default crypto state; store-bound code
+// should rely on Store methods so per-store crypto (OpenWithOptions) applies.
 func SealKey(plain string) (string, error) {
-	c := getCrypt()
-	if c == nil {
-		return plain, nil
-	}
-	nonce := make([]byte, c.gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	out := c.gcm.Seal(nonce, nonce, []byte(plain), nil)
-	return encPrefix + base64.RawStdEncoding.EncodeToString(out), nil
+	return defaultCrypto.seal(plain)
 }
 
 // OpenKey decrypts a stored key value (or returns plaintext if unencrypted).
+//
+// Deprecated: uses the process-wide default crypto state; store-bound code
+// should rely on Store methods so per-store crypto (OpenWithOptions) applies.
 func OpenKey(stored string) (string, error) {
-	if !strings.HasPrefix(stored, encPrefix) {
-		return stored, nil
-	}
-	c := getCrypt()
-	if c == nil {
-		return "", fmt.Errorf("encrypted key present but KEY_ENCRYPTION_SECRET is not set")
-	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, encPrefix))
-	if err != nil {
-		return "", fmt.Errorf("decode encrypted key: %w", err)
-	}
-	ns := c.gcm.NonceSize()
-	if len(raw) < ns {
-		return "", fmt.Errorf("encrypted key too short")
-	}
-	plain, err := c.gcm.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		return "", fmt.Errorf("decrypt key: %w", err)
-	}
-	return string(plain), nil
+	return defaultCrypto.open(stored)
 }
 
 // EncryptionEnabled reports whether at-rest encryption is active.
+//
+// Deprecated: reads the process-wide default state; prefer (*Store).EncryptionEnabled.
 func EncryptionEnabled() bool {
-	return getCrypt() != nil
+	return defaultCrypto.get() != nil
 }
 
 // HashKey returns a stable SHA-256 hex digest of the plain API key (for uniqueness).

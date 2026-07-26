@@ -98,6 +98,47 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DES
 			return err
 		}
 	}
+	// Backfill key_hash for legacy rows so lookups take the indexed fast path.
+	// Single connection: collect first, then update — never query with a cursor open.
+	rows, err := s.db.Query(`SELECT id, key_value FROM access_keys WHERE key_hash = '' OR key_hash IS NULL`)
+	if err != nil {
+		return err
+	}
+	type pair struct {
+		id  int64
+		val string
+	}
+	var todo []pair
+	for rows.Next() {
+		var p pair
+		if rows.Scan(&p.id, &p.val) == nil {
+			todo = append(todo, p)
+		}
+	}
+	rows.Close()
+	for _, p := range todo {
+		plain, err := s.openKey(p.val)
+		if err != nil {
+			// Encrypted row without a usable secret: leave for the slow path.
+			continue
+		}
+		if _, err := s.db.Exec(`UPDATE access_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id); err != nil {
+			return err
+		}
+	}
+	return s.refreshAccessKeyHashGap(context.Background())
+}
+
+// refreshAccessKeyHashGap recounts enabled rows lacking key_hash (gates the
+// decrypt-scan slow path). Caller must hold s.mu or be in single-user setup
+// (migrate/bootstrap).
+func (s *Store) refreshAccessKeyHashGap(ctx context.Context) error {
+	var n int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`).Scan(&n); err != nil {
+		return err
+	}
+	s.accessKeyHashGap.Store(n)
 	return nil
 }
 
@@ -118,7 +159,7 @@ func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*Acce
 	if len(plain) < 12 {
 		return nil, fmt.Errorf("access key too short")
 	}
-	stored, err := SealKey(plain)
+	stored, err := s.sealKey(plain)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +184,7 @@ VALUES (?, ?, ?, ?, 1, 0, ?)`, stored, hash, prefix, label, ts)
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	_ = s.refreshAccessKeyHashGap(ctx)
 	return &AccessKey{
 		ID:              id,
 		Key:             plain,
@@ -180,7 +222,7 @@ FROM access_keys WHERE id = ?`, id).Scan(
 		k.CreatedAt = *t
 	}
 	if reveal {
-		plain, err := OpenKey(stored)
+		plain, err := s.openKey(stored)
 		if err != nil {
 			return nil, fmt.Errorf("decrypt access key: %w", err)
 		}
@@ -268,6 +310,8 @@ func (s *Store) SetAccessKeyEnabled(ctx context.Context, id int64, enabled bool)
 	if n == 0 {
 		return fmt.Errorf("not found")
 	}
+	// Enabling/disabling a legacy hashless row changes the slow-path gate.
+	_ = s.refreshAccessKeyHashGap(ctx)
 	return nil
 }
 
@@ -329,6 +373,7 @@ func (s *Store) DeleteAccessKey(ctx context.Context, id int64) error {
 	if n == 0 {
 		return fmt.Errorf("not found")
 	}
+	_ = s.refreshAccessKeyHashGap(ctx)
 	return nil
 }
 
@@ -372,7 +417,7 @@ SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value FROM access_keys W
 	if enabled != 1 {
 		return nil, nil
 	}
-	opened, err := OpenKey(stored)
+	opened, err := s.openKey(stored)
 	if err != nil {
 		return nil, err
 	}
@@ -408,9 +453,14 @@ func (s *Store) touchAccessKeyLastUsed(id int64) {
 }
 
 func (s *Store) authenticateAccessKeySlow(ctx context.Context, plain string) (*AccessKeyAuth, error) {
+	// Skip the decrypt-scan entirely when every enabled row already carries a
+	// hash: unknown tokens then cost one indexed miss, not a full-table scan.
+	if s.accessKeyHashGap.Load() == 0 {
+		return nil, nil
+	}
 	s.mu.RLock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enabled = 1`)
+SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`)
 	if err != nil {
 		s.mu.RUnlock()
 		return nil, err
@@ -425,7 +475,7 @@ SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enab
 			s.mu.RUnlock()
 			return nil, err
 		}
-		opened, err := OpenKey(stored)
+		opened, err := s.openKey(stored)
 		if err != nil {
 			continue
 		}
@@ -441,9 +491,21 @@ SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enab
 		return nil, err
 	}
 	if match != nil {
+		s.healAccessKeyHash(ctx, match.ID, plain)
 		s.touchAccessKeyLastUsed(match.ID)
 	}
 	return match, nil
+}
+
+// healAccessKeyHash writes the computed hash back to a legacy row so future
+// lookups take the indexed fast path.
+func (s *Store) healAccessKeyHash(ctx context.Context, id int64, plain string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.ExecContext(ctx, `UPDATE access_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), id); err != nil {
+		return
+	}
+	_ = s.refreshAccessKeyHashGap(ctx)
 }
 
 func secureEqual(a, b string) bool {
