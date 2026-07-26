@@ -1,0 +1,11 @@
+data/
+bin/
+dist/
+.git/
+.github/
+.env
+.env.*
+*.md
+.dockerignore
+Dockerfile
+docker-compose.yml

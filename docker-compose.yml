@@ -1,6 +1,11 @@
 services:
   gateway:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: "${VERSION:-dev}"
+        COMMIT: "${COMMIT:-none}"
+        DATE: "${DATE:-unknown}"
     ports:
       - "8080:8080"
     environment:

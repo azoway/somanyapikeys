@@ -124,7 +124,7 @@ func (r *Registry) Handler() http.Handler {
 		fmt.Fprintf(&b, "somanyapikeys_upstream_requests_total{result=%q} %d\n", "ok", r.upstreamOK.Load())
 		fmt.Fprintf(&b, "somanyapikeys_upstream_requests_total{result=%q} %d\n", "fail", r.upstreamFail.Load())
 		b.WriteString("# HELP somanyapikeys_upstream_latency_ms Upstream latency histogram (ms)\n")
-		b.WriteString("# TYPE somanyapikeys_upstream_latency_ms summary\n")
+		b.WriteString("# TYPE somanyapikeys_upstream_latency_ms histogram\n")
 		b.WriteString(r.upstreamLatency.prometheus("somanyapikeys_upstream_latency_ms"))
 		b.WriteString("# HELP somanyapikeys_rate_limited_total Gateway rate-limit rejections\n")
 		b.WriteString("# TYPE somanyapikeys_rate_limited_total counter\n")

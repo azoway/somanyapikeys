@@ -23,8 +23,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test ./...
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race)
+        run: go test -race ./...
 
       - name: Build (smoke)
         run: CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/somanyapikeys ./cmd/server

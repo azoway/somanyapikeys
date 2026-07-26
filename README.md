@@ -1,7 +1,7 @@
 # somanyapikeys
 
 [![GitHub](https://img.shields.io/badge/GitHub-azoway%2Fsomanyapikeys-181717?logo=github)](https://github.com/azoway/somanyapikeys)
-[![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-see%20LICENSE-lightgrey)](./LICENSE)
 
 OpenAI 兼容 API **中转 / Key 池网关**：多上游端点、优先级调度、失败自动换 Key、探测与模型映射、请求/调度日志，以及中英文 Web 管理台。
@@ -75,7 +75,7 @@ OpenAI 兼容 API **中转 / Key 池网关**：多上游端点、优先级调度
 
 ### 本地运行
 
-要求：Go 1.22+（见 `go.mod`）。
+要求：Go 1.25+（见 `go.mod`）。
 
 ```bash
 git clone https://github.com/azoway/somanyapikeys.git
@@ -298,6 +298,9 @@ api.example.com {
 | `CAPACITY_RETRY_BASE` | `1s` | 同 Key 退避基数（× 第几次：1s、2s…，单次上限 8s） |
 | `ENDPOINT_MODEL_MAX_INFLIGHT` | `32` | 每端点+模型网关侧并发上限，`0`=关闭（防打爆上游 worker） |
 | `ENDPOINT_MODEL_INFLIGHT_WAIT` | `45s` | 槽位满时排队等待；超时返回 503 + `Retry-After` |
+| `UPSTREAM_RESPONSE_HEADER_TIMEOUT` | `120s` | 等待上游响应头上限 |
+| `UPSTREAM_NON_STREAM_TIMEOUT` | `300s` | 单次非流式请求总时长上限（含读完 body） |
+| `UPSTREAM_STREAM_IDLE_TIMEOUT` | `120s` | 流式请求空闲超时：无字节到达即中止（防半开连接钉死并发槽位） |
 | `PROBE_ENABLED` | `false` | 启动时开启定时探测 |
 | `PROBE_INTERVAL` | `30m` | 探测间隔（支持 `7d` / `365d` 等 day 单位） |
 | `PROBE_SMART` | `true` | 定时探测跳过近期 valid Key，优先问题 Key |
@@ -313,6 +316,9 @@ api.example.com {
 | `CORS_ORIGINS` | _(空)_ | 空=不发 CORS；`*`=全部；逗号白名单 |
 | `ALLOW_PRIVATE_ENDPOINTS` | `false` | 允许私有/本地域名端点（SSRF 放宽） |
 | `GATEWAY_RATE_LIMIT_PER_MIN` | `0` | `/v1` 每 IP 每分钟上限，`0`=关闭 |
+| `TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 仅这些来源的 `X-Forwarded-For` / `X-Real-IP` 被采信；其余用直连对端地址（防 IP 伪造） |
+| `ADMIN_MAX_FAIL_PER_MIN` | `10` | Admin Token 错误次数上限，超出返回 429，`0`=关闭 |
+| `ADMIN_FAIL_BLOCK` | `5m` | Admin 失败计数窗口 / 封禁时长 |
 | `METRICS_ENABLED` | `true` | 暴露 `GET /metrics` |
 | `METRICS_AUTH` | `true` | `/metrics` 是否要求 Admin Token（公网管理台时请保持 true） |
 | `ASYNC_LOGS` | `true` | 异步缓冲写入请求/调度日志 |
