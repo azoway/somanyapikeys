@@ -2513,7 +2513,73 @@ client = OpenAI(
 
 /* ── Render ── */
 
+// render() awaits its loaders before it touches the DOM, so two overlapping calls can
+// resolve out of order and a slow early one can paint over a newer result. Each call
+// claims the next number and only paints while it is still the newest. renderSeq only
+// ever moves forward, so a loader that throws cannot wedge later renders.
+let renderSeq = 0;
+let renderedPage = ""; // last painted page, so scroll is only kept for in-place repaints
+
+// Replacing #app wholesale destroys the focused element and drops the page scroll, so
+// snapshot focus identity + caret and scroll right before the swap, restore after binding.
+function captureUI() {
+  // navigation should land at the top; only an in-place repaint keeps the scroll offset
+  const same = renderedPage === state.page;
+  const snap = { scrollY: same ? window.scrollY || document.documentElement.scrollTop || 0 : 0 };
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return snap;
+  if (el.id) snap.id = el.id;
+  else {
+    // no id: fall back to tag + first data-* attribute, which the page renderers re-emit
+    const attr = Array.from(el.attributes || []).find((a) => a.name.startsWith("data-") && a.value);
+    if (!attr) return snap;
+    snap.sel = `${el.tagName.toLowerCase()}[${attr.name}="${attr.value}"]`;
+  }
+  // selectionStart exists on every input but throws for types that do not support text
+  // selection (number, email, ...), so probe it defensively.
+  try {
+    if (typeof el.selectionStart === "number") {
+      snap.start = el.selectionStart;
+      snap.end = el.selectionEnd;
+      snap.dir = el.selectionDirection || "none";
+    }
+  } catch (_) {
+    /* selection unsupported for this input type */
+  }
+  return snap;
+}
+
+function restoreUI(snap) {
+  if (!snap) return;
+  if (snap.scrollY) window.scrollTo(0, snap.scrollY);
+  let el = null;
+  if (snap.id) el = document.getElementById(snap.id);
+  else if (snap.sel) {
+    try {
+      el = document.querySelector(snap.sel);
+    } catch (_) {
+      /* attribute value is not selector-safe */
+    }
+  }
+  if (!el || el.disabled) return;
+  const cur = document.activeElement;
+  // never steal focus from whatever the user (or bindPage) focused in the meantime
+  if (cur && cur !== document.body && cur !== document.documentElement && cur !== el) return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch (_) {
+    /* no longer focusable */
+  }
+  if (snap.start == null) return;
+  try {
+    el.setSelectionRange(snap.start, snap.end, snap.dir);
+  } catch (_) {
+    /* setSelectionRange throws on number/email and friends */
+  }
+}
+
 async function render() {
+  const seq = ++renderSeq;
   if (!state.token) {
     renderLogin();
     return;
@@ -2564,6 +2630,10 @@ async function render() {
     toast(err.message, "err");
   }
 
+  // Superseded while the loaders were in flight (a newer render, or a 401 that already
+  // painted the login screen): drop this paint instead of overwriting fresher output.
+  if (seq !== renderSeq || !state.token) return;
+
   // migrate old page ids
   if (state.page === "reqlogs") { state.page = "logs"; state.logTab = "request"; }
   if (state.page === "schedlogs") { state.page = "logs"; state.logTab = "schedule"; }
@@ -2594,9 +2664,12 @@ async function render() {
     settings: pageSettings,
     about: pageAbout,
   };
+  const ui = captureUI();
   $("#app").innerHTML = shell(titles[state.page] || t("console"), bodies[state.page]());
+  renderedPage = state.page;
   bindShell();
   bindPage();
+  restoreUI(ui);
 }
 
 function bindPage() {
