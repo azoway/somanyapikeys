@@ -898,3 +898,99 @@ func keys(m map[string]bool) []string {
 	}
 	return out
 }
+
+// ---------------------------------------------------------------------------
+// access key expiry + token quota
+// ---------------------------------------------------------------------------
+
+func TestV1ExpiredAccessKeyIs401(t *testing.T) {
+	hn := newHarness(t, nil)
+	ctx := context.Background()
+	const expiredKey = "sk-gw-expired-access-key-0000000"
+	ak, err := hn.st.CreateAccessKey(ctx, "expired", expiredKey)
+	if err != nil {
+		t.Fatalf("CreateAccessKey: %v", err)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	if err := hn.st.SetAccessKeyExpiresAt(ctx, ak.ID, &past); err != nil {
+		t.Fatalf("SetAccessKeyExpiresAt: %v", err)
+	}
+
+	r := newReq("POST", "/v1/chat/completions", chatBody)
+	r.Header.Set("Authorization", "Bearer "+expiredKey)
+	rec := hn.do(r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired key = %d, want 401 (body %q)", rec.Code, rec.Body.String())
+	}
+	// Same body as any wrong key: expiry must not be distinguishable.
+	if !strings.Contains(rec.Body.String(), "invalid_api_key") {
+		t.Fatalf("401 body = %q, want the standard invalid_api_key error", rec.Body.String())
+	}
+
+	// The still-future twin keeps working.
+	future := time.Now().UTC().Add(time.Hour)
+	ak2, err := hn.st.CreateAccessKey(ctx, "future", "sk-gw-future-access-key-00000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hn.st.SetAccessKeyExpiresAt(ctx, ak2.ID, &future); err != nil {
+		t.Fatal(err)
+	}
+	r = newReq("POST", "/v1/chat/completions", chatBody)
+	r.Header.Set("Authorization", "Bearer sk-gw-future-access-key-00000000")
+	if rec := hn.do(r); rec.Code == http.StatusUnauthorized {
+		t.Fatalf("future-expiry key got 401: %q", rec.Body.String())
+	}
+}
+
+func TestV1TokenQuota(t *testing.T) {
+	cases := []struct {
+		name    string
+		quota   int64
+		used    int64
+		want429 bool
+	}{
+		{"under quota", 1000, 5, false},
+		{"unlimited quota ignores usage", 0, 999999, false},
+		{"at quota", 100, 100, true},
+		{"over quota", 100, 150, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hn := newHarness(t, nil)
+			ctx := context.Background()
+			const key = "sk-gw-quota-access-key-000000000"
+			ak, err := hn.st.CreateAccessKey(ctx, "quota", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hn.st.SetAccessKeyTokenQuota(ctx, ak.ID, tc.quota); err != nil {
+				t.Fatal(err)
+			}
+			if tc.used > 0 {
+				// Accumulate usage the way production does: through the log pipeline.
+				if err := hn.st.InsertRequestLog(ctx, store.RequestLog{
+					RequestID: "seed", Success: true, TotalTokens: tc.used, AccessKeyID: &ak.ID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := newReq("POST", "/v1/chat/completions", chatBody)
+			r.Header.Set("Authorization", "Bearer "+key)
+			rec := hn.do(r)
+			if tc.want429 {
+				if rec.Code != http.StatusTooManyRequests {
+					t.Fatalf("code = %d, want 429 (body %q)", rec.Code, rec.Body.String())
+				}
+				body := rec.Body.String()
+				if !strings.Contains(body, `"code":"quota_exceeded"`) || !strings.Contains(body, `"type":"tokens"`) {
+					t.Fatalf("429 body = %q, want quota_exceeded/tokens error JSON", body)
+				}
+				return
+			}
+			if rec.Code == http.StatusTooManyRequests || rec.Code == http.StatusUnauthorized {
+				t.Fatalf("code = %d, want the request to reach the proxy (body %q)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

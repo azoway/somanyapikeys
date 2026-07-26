@@ -140,6 +140,7 @@ type RequestLog struct {
 	PromptTokens     int64     `json:"prompt_tokens,omitempty"`
 	CompletionTokens int64     `json:"completion_tokens,omitempty"`
 	TotalTokens      int64     `json:"total_tokens,omitempty"`
+	AccessKeyID      *int64    `json:"access_key_id,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 }
 
@@ -162,11 +163,12 @@ type ScheduleLog struct {
 }
 
 type LogFilter struct {
-	RequestID string
-	KeyID     *int64
-	Success   *bool
-	Offset    int
-	Limit     int
+	RequestID   string
+	KeyID       *int64
+	AccessKeyID *int64
+	Success     *bool
+	Offset      int
+	Limit       int
 }
 
 // DiscoveredModel is one model id reported by an upstream GET /models.

@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
   prompt_tokens INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
   total_tokens INTEGER NOT NULL DEFAULT 0,
+  access_key_id INTEGER,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS schedule_logs (
@@ -324,6 +325,12 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 			if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE request_logs ADD COLUMN %s INTEGER NOT NULL DEFAULT 0`, col)); err != nil {
 				return err
 			}
+		}
+	}
+	// Per-request access-key attribution (NULL for legacy / gateway-token calls).
+	if !logCols["access_key_id"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE request_logs ADD COLUMN access_key_id INTEGER`); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -522,12 +529,12 @@ func (s *Store) scanKey(row scannable) (APIKey, error) {
 func scanRequestLog(row scannable) (RequestLog, error) {
 	var l RequestLog
 	var stream, success int
-	var keyID, epID sql.NullInt64
+	var keyID, epID, akID sql.NullInt64
 	var created sql.NullString
 	err := row.Scan(
 		&l.ID, &l.RequestID, &l.Method, &l.Path, &l.Model, &l.MappedModel, &stream, &l.StatusCode, &l.LatencyMs,
 		&keyID, &l.KeyPrefix, &epID, &l.EndpointURL, &l.Attempts, &success, &l.ErrorMessage, &l.ClientIP,
-		&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &created,
+		&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &akID, &created,
 	)
 	if err != nil {
 		return l, err
@@ -541,6 +548,10 @@ func scanRequestLog(row scannable) (RequestLog, error) {
 	if epID.Valid {
 		v := epID.Int64
 		l.EndpointID = &v
+	}
+	if akID.Valid {
+		v := akID.Int64
+		l.AccessKeyID = &v
 	}
 	if t := parseTimePtr(created); t != nil {
 		l.CreatedAt = *t

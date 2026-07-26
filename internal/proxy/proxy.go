@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/azoway/somanyapikeys/internal/auth"
 	"github.com/azoway/somanyapikeys/internal/keypool"
 	"github.com/azoway/somanyapikeys/internal/metrics"
 	"github.com/azoway/somanyapikeys/internal/ratelimit"
@@ -233,6 +234,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ClientIP:  clientIP(r),
 		CreatedAt: time.Now().UTC(),
 	}
+	akAuth := auth.AccessKeyAuthFromContext(r.Context())
+	if akAuth != nil {
+		reqLog.AccessKeyID = &akAuth.ID
+	}
 
 	finish := func() {
 		reqLog.LatencyMs = time.Since(start).Milliseconds()
@@ -243,6 +248,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.Metrics.AddTokens(reqLog.PromptTokens, reqLog.CompletionTokens, reqLog.TotalTokens)
 			}
 		}
+	}
+
+	// Model allowlist gate: matched against the CLIENT-requested model before
+	// any model-map rewrite, and before touching the pool — a disallowed model
+	// must not count against any upstream key.
+	if akAuth != nil && !akAuth.ModelAllowed(clientModel) {
+		msg := fmt.Sprintf("model %q is not allowed for this access key", clientModel)
+		writeErr(w, http.StatusForbidden, "model_not_allowed", msg)
+		reqLog.StatusCode = http.StatusForbidden
+		reqLog.ErrorMessage = msg
+		finish()
+		return
 	}
 
 	candidates, err := h.Pool.NextCandidatesForModel(r.Context(), max, clientModel)
@@ -677,6 +694,9 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, reqID stri
 		Path:      r.URL.Path,
 		ClientIP:  clientIP(r),
 		CreatedAt: time.Now().UTC(),
+	}
+	if a := auth.AccessKeyAuthFromContext(r.Context()); a != nil {
+		reqLog.AccessKeyID = &a.ID
 	}
 	if err != nil {
 		writeErr(w, 500, "internal_error", err.Error())

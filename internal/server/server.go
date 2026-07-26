@@ -68,20 +68,33 @@ func New(opts Options) http.Handler {
 		Log:                       log,
 	}
 
-	// Per-access-key RPM must run *after* auth (context has AccessKeyAuth).
+	// Per-access-key RPM and token quota must run *after* auth (context has AccessKeyAuth).
 	keyLim := ratelimit.NewKeyLimiter()
 	m := opts.Metrics
 	afterAuth := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a := auth.AccessKeyAuthFromContext(r.Context()); a != nil && a.RateLimitPerMin > 0 {
-			key := "ak:" + strconv.FormatInt(a.ID, 10)
-			if !keyLim.Allow(key, a.RateLimitPerMin) {
+		if a := auth.AccessKeyAuthFromContext(r.Context()); a != nil {
+			if a.RateLimitPerMin > 0 {
+				key := "ak:" + strconv.FormatInt(a.ID, 10)
+				if !keyLim.Allow(key, a.RateLimitPerMin) {
+					if m != nil {
+						m.IncRateLimited()
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After", "60")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":{"message":"access key rate limit exceeded","type":"gateway_error","code":"rate_limited"}}`))
+					return
+				}
+			}
+			// Lifetime token budget. Not an auth failure (that stays 401 for
+			// wrong/expired keys); no Retry-After — waiting does not help.
+			if a.QuotaExceeded() {
 				if m != nil {
 					m.IncRateLimited()
 				}
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", "60")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"error":{"message":"access key rate limit exceeded","type":"gateway_error","code":"rate_limited"}}`))
+				_, _ = w.Write([]byte(`{"error":{"message":"access key token quota exceeded","type":"tokens","code":"quota_exceeded"}}`))
 				return
 			}
 		}

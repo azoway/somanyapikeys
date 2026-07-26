@@ -58,6 +58,11 @@ func parseLogFilter(r *http.Request) store.LogFilter {
 			f.KeyID = &id
 		}
 	}
+	if akid := q.Get("access_key_id"); akid != "" {
+		if id, err := strconv.ParseInt(akid, 10, 64); err == nil {
+			f.AccessKeyID = &id
+		}
+	}
 	if s := q.Get("success"); s == "true" || s == "1" {
 		v := true
 		f.Success = &v

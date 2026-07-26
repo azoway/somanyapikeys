@@ -25,15 +25,24 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) error {
 INSERT INTO request_logs (
   request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
   key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip,
-  prompt_tokens, completion_tokens, total_tokens, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  prompt_tokens, completion_tokens, total_tokens, access_key_id, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		l.RequestID, l.Method, l.Path, l.Model, l.MappedModel, stream, l.StatusCode, l.LatencyMs,
 		l.KeyID, l.KeyPrefix, l.EndpointID, l.EndpointURL, l.Attempts, success, l.ErrorMessage, l.ClientIP,
-		l.PromptTokens, l.CompletionTokens, l.TotalTokens, ts)
+		l.PromptTokens, l.CompletionTokens, l.TotalTokens, l.AccessKeyID, ts)
 	if err == nil {
 		// Maintain lifetime token counters in meta so Stats never scans
 		// request_logs for the lifetime sums (see stats.go).
 		s.addTokenTotalsLocked(ctx, l.PromptTokens, l.CompletionTokens, l.TotalTokens)
+		// Per-access-key usage accumulates here, in the log pipeline (the async
+		// writer's goroutine), keeping the proxy hot path untouched. The quota
+		// gate in the auth middleware therefore reads a slightly stale
+		// tokens_used — that lag is accepted by design.
+		if l.AccessKeyID != nil && l.TotalTokens > 0 {
+			_, _ = s.db.ExecContext(ctx,
+				`UPDATE access_keys SET tokens_used = tokens_used + ? WHERE id = ?`,
+				l.TotalTokens, *l.AccessKeyID)
+		}
 	}
 	return err
 }
@@ -68,6 +77,10 @@ func (s *Store) ListRequestLogs(ctx context.Context, f LogFilter) ([]RequestLog,
 		where = append(where, "key_id = ?")
 		args = append(args, *f.KeyID)
 	}
+	if f.AccessKeyID != nil {
+		where = append(where, "access_key_id = ?")
+		args = append(args, *f.AccessKeyID)
+	}
 	if f.Success != nil {
 		where = append(where, "success = ?")
 		if *f.Success {
@@ -93,7 +106,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, f LogFilter) ([]RequestLog,
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, request_id, method, path, model, mapped_model, stream, status_code, latency_ms,
        key_id, key_prefix, endpoint_id, endpoint_url, attempts, success, error_message, client_ip,
-       prompt_tokens, completion_tokens, total_tokens, created_at
+       prompt_tokens, completion_tokens, total_tokens, access_key_id, created_at
 FROM request_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err

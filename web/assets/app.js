@@ -123,14 +123,29 @@ const I18N = {
     ak_new: "新访问密钥",
     ak_label_ph: "备注",
     ak_custom_ph: "自定义（可选）",
-    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> 调用 <span class=\"code\">/v1</span>",
+    ak_expires_ph: "过期 RFC3339（可选）",
+    ak_quota_ph: "Token 配额 · 0=不限",
+    ak_models_ph: "模型白名单，逗号分隔 · 空=全部",
+    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> 调用 <span class=\"code\">/v1</span> · 可设过期、Token 配额与模型白名单",
     ak_empty: "暂无访问密钥",
     ak_empty_hint: "首次启动会自动生成。",
     ak_rpm_title: "每分钟上限 · 0=不限",
+    ak_quota_title: "终身 Token 配额 · 0=不限",
+    ak_models_title: "允许的模型（客户端请求 model）",
+    ak_tokens_used: "已用 {used}{quota}",
+    ak_reset_usage: "清零用量",
+    toast_ak_quota: "配额已设为 {v}",
+    toast_ak_models: "模型白名单已更新",
+    toast_ak_expires: "过期时间已更新",
+    toast_ak_usage_reset: "用量已清零",
+    confirm_reset_ak_usage: "将该访问密钥的 tokens_used 清零？",
     th_secret: "密钥",
     th_label: "备注",
     th_on: "启用",
     th_used: "最近使用",
+    th_quota: "配额/用量",
+    th_expires: "过期",
+    th_models: "模型",
     admin_rotated_banner: "管理密钥已轮换 — 请立即保存",
     admin_token_title: "管理密钥",
     admin_token_desc: "用于登录本控制台与调用 /admin/api。前缀 sk-admin-… · 轮换后旧会话立即失效。",
@@ -503,14 +518,29 @@ const I18N = {
     ak_new: "New access key",
     ak_label_ph: "Label",
     ak_custom_ph: "Custom secret (optional)",
-    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> → <span class=\"code\">/v1</span>",
+    ak_expires_ph: "Expiry RFC3339 (optional)",
+    ak_quota_ph: "Token quota · 0=unlimited",
+    ak_models_ph: "Model allowlist, comma-separated · empty=all",
+    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> → <span class=\"code\">/v1</span> · optional expiry, token quota, model allowlist",
     ak_empty: "No access keys",
     ak_empty_hint: "Created on first run.",
     ak_rpm_title: "RPM · 0=unlimited",
+    ak_quota_title: "Lifetime token quota · 0=unlimited",
+    ak_models_title: "Allowed client model ids",
+    ak_tokens_used: "used {used}{quota}",
+    ak_reset_usage: "Reset usage",
+    toast_ak_quota: "Quota set to {v}",
+    toast_ak_models: "Model allowlist updated",
+    toast_ak_expires: "Expiry updated",
+    toast_ak_usage_reset: "Usage reset",
+    confirm_reset_ak_usage: "Reset tokens_used for this access key to 0?",
     th_secret: "Secret",
     th_label: "Label",
     th_on: "On",
     th_used: "Used",
+    th_quota: "Quota/used",
+    th_expires: "Expires",
+    th_models: "Models",
     admin_rotated_banner: "Admin token rotated — save now",
     admin_token_title: "Admin login token",
     admin_token_desc: "Used to open this console and call /admin/api. Prefix sk-admin-… · Rotating invalidates old sessions.",
@@ -2226,15 +2256,33 @@ function accessKeysPanelBody() {
     .map((k) => {
       const isOpen = revealed && revealed.id === k.id && revealed.key;
       const secretCell = isOpen
-        ? `<div class="mono" style="word-break:break-all;font-size:12px;max-width:260px">${escapeHtml(revealed.key)}</div>`
+        ? `<div class="mono" style="word-break:break-all;font-size:12px;max-width:220px">${escapeHtml(revealed.key)}</div>`
         : `<span class="mono">${escapeHtml(k.key_prefix)}…</span>`;
       const rpm = k.rate_limit_per_min ?? 0;
+      const quota = Number(k.token_quota || 0);
+      const used = Number(k.tokens_used || 0);
+      const quotaHint = quota > 0 ? ` / ${fmtNum(quota)}` : "";
+      const expiresVal = k.expires_at ? String(k.expires_at).replace(/\.\d+Z$/, "Z") : "";
+      const modelsVal = k.allowed_models || "";
       return `<tr>
       <td class="mono">#${k.id}</td>
       <td>${secretCell}</td>
       <td>${escapeHtml(k.label || "—")}</td>
       <td class="mono" title="${escapeAttr(t("ak_rpm_title"))}">
-        <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:68px" />
+        <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:64px" />
+      </td>
+      <td class="mono" title="${escapeAttr(t("ak_quota_title"))}" style="min-width:110px">
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <input class="input input-sm mono" data-ak-quota="${k.id}" type="number" min="0" value="${quota}" style="width:88px" />
+          <span class="muted" style="font-size:11px">${t("ak_tokens_used", { used: fmtNum(used), quota: quotaHint })}</span>
+          ${used > 0 ? `<button class="btn btn-ghost btn-sm" data-ak-reset-usage="${k.id}" style="align-self:flex-start;padding:0 4px;font-size:11px">${t("ak_reset_usage")}</button>` : ""}
+        </div>
+      </td>
+      <td title="${escapeAttr(t("ak_models_title"))}">
+        <input class="input input-sm mono" data-ak-models="${k.id}" value="${escapeAttr(modelsVal)}" placeholder="*" style="min-width:100px;max-width:160px" />
+      </td>
+      <td>
+        <input class="input input-sm mono" data-ak-expires="${k.id}" value="${escapeAttr(expiresVal)}" placeholder="—" style="min-width:140px;max-width:180px" />
       </td>
       <td><button class="toggle ${k.enabled ? "on" : ""}" data-ak-toggle="${k.id}" title="enable/disable"></button></td>
       <td class="mono muted">${fmtTime(k.last_used_at)}</td>
@@ -2261,15 +2309,18 @@ function accessKeysPanelBody() {
         </div>
       </div>` : ""}
       <div class="toolbar" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <input class="input input-sm" id="ak-label" placeholder="${escapeAttr(t("ak_label_ph"))}" style="width:120px" />
-        <input class="input input-sm mono" id="ak-custom" placeholder="${escapeAttr(t("ak_custom_ph"))}" style="min-width:160px;flex:1" />
+        <input class="input input-sm" id="ak-label" placeholder="${escapeAttr(t("ak_label_ph"))}" style="width:100px" />
+        <input class="input input-sm mono" id="ak-custom" placeholder="${escapeAttr(t("ak_custom_ph"))}" style="min-width:140px;flex:1" />
+        <input class="input input-sm mono" id="ak-quota" type="number" min="0" placeholder="${escapeAttr(t("ak_quota_ph"))}" style="width:120px" />
+        <input class="input input-sm mono" id="ak-expires" placeholder="${escapeAttr(t("ak_expires_ph"))}" style="min-width:160px;flex:1" />
+        <input class="input input-sm mono" id="ak-models" placeholder="${escapeAttr(t("ak_models_ph"))}" style="min-width:160px;flex:1" />
         <button class="btn btn-primary btn-sm" id="btn-ak-create">${t("create")}</button>
       </div>
       <p class="muted" style="font-size:12px;line-height:1.5;margin:0 0 10px">
         ${t("ak_usage_html")}
       </p>
     </div>
-    <div class="table-wrap" style="max-height:360px;min-height:0;border-top:1px solid var(--line)">
+    <div class="table-wrap" style="max-height:420px;min-height:0;border-top:1px solid var(--line)">
       ${
         !state.accessKeys?.length
           ? `<div class="empty"><div class="empty-title">${t("ak_empty")}</div>
@@ -2277,7 +2328,8 @@ function accessKeysPanelBody() {
           : `<table class="keys">
         <thead><tr>
           <th>ID</th><th>${t("th_secret")}</th><th>${t("th_label")}</th>
-          <th>RPM</th><th>${t("th_on")}</th>
+          <th>RPM</th><th>${t("th_quota")}</th><th>${t("th_models")}</th><th>${t("th_expires")}</th>
+          <th>${t("th_on")}</th>
           <th>${t("th_used")}</th><th></th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -2778,10 +2830,24 @@ function bindPage() {
     $("#btn-ak-create")?.addEventListener("click", async () => {
       const label = ($("#ak-label")?.value || "").trim();
       const key = ($("#ak-custom")?.value || "").trim();
+      const expiresAt = ($("#ak-expires")?.value || "").trim();
+      const models = ($("#ak-models")?.value || "").trim();
+      const quotaRaw = ($("#ak-quota")?.value || "").trim();
+      const body = { label, key: key || undefined };
+      if (expiresAt) body.expires_at = expiresAt;
+      if (models) body.allowed_models = models;
+      if (quotaRaw !== "") {
+        const q = Number(quotaRaw);
+        if (!Number.isFinite(q) || q < 0) {
+          toast(t("invalid_number"), "err");
+          return;
+        }
+        body.token_quota = Math.floor(q);
+      }
       try {
         const ak = await api("/admin/api/access-keys", {
           method: "POST",
-          body: JSON.stringify({ label, key: key || undefined }),
+          body: JSON.stringify(body),
         });
         state.lastCreatedAccessKey = ak;
         toast(t("toast_ak_created"));
@@ -2862,6 +2928,74 @@ function bindPage() {
             body: JSON.stringify({ rate_limit_per_min: rpm }),
           });
           toast(t("toast_rpm_set", { v: rpm || t("unlimited") }));
+          Object.assign(state, await loadAccessKeys());
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-quota]").forEach((inp) => {
+      inp.addEventListener("change", async () => {
+        const id = Number(inp.dataset.akQuota);
+        const quota = Math.max(0, Math.floor(Number(inp.value) || 0));
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ token_quota: quota }),
+          });
+          toast(t("toast_ak_quota", { v: quota || t("unlimited") }));
+          Object.assign(state, await loadAccessKeys());
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-models]").forEach((inp) => {
+      inp.addEventListener("change", async () => {
+        const id = Number(inp.dataset.akModels);
+        const allowed_models = (inp.value || "").trim();
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ allowed_models }),
+          });
+          toast(t("toast_ak_models"));
+          Object.assign(state, await loadAccessKeys());
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-expires]").forEach((inp) => {
+      inp.addEventListener("change", async () => {
+        const id = Number(inp.dataset.akExpires);
+        const expires_at = (inp.value || "").trim();
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ expires_at }),
+          });
+          toast(t("toast_ak_expires"));
+          Object.assign(state, await loadAccessKeys());
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-ak-reset-usage]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm(t("confirm_reset_ak_usage"))) return;
+        const id = Number(btn.dataset.akResetUsage);
+        try {
+          await api(`/admin/api/access-keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ tokens_used: 0 }),
+          });
+          toast(t("toast_ak_usage_reset"));
           Object.assign(state, await loadAccessKeys());
           render();
         } catch (err) {

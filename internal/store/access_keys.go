@@ -21,6 +21,10 @@ type AccessKey struct {
 	Label           string     `json:"label"`
 	Enabled         bool       `json:"enabled"`
 	RateLimitPerMin int        `json:"rate_limit_per_min"` // 0 = unlimited (still subject to gateway IP limit)
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	TokenQuota      int64      `json:"token_quota"`    // lifetime total_tokens budget; 0 = unlimited
+	TokensUsed      int64      `json:"tokens_used"`    // accumulated total_tokens (async log pipeline)
+	AllowedModels   string     `json:"allowed_models"` // comma-separated exact model ids; empty = all
 	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 }
@@ -29,6 +33,56 @@ type AccessKey struct {
 type AccessKeyAuth struct {
 	ID              int64
 	RateLimitPerMin int
+	TokenQuota      int64
+	TokensUsed      int64
+	AllowedModels   []string
+}
+
+// QuotaExceeded reports lifetime token-budget exhaustion (0 quota = unlimited).
+// TokensUsed is bumped in the async log pipeline, so this reads a slightly
+// stale counter — acceptable lag by design.
+func (a *AccessKeyAuth) QuotaExceeded() bool {
+	return a != nil && a.TokenQuota > 0 && a.TokensUsed >= a.TokenQuota
+}
+
+// ModelAllowed matches the CLIENT-requested model against this key's
+// allowlist. An empty allowlist admits every model; a non-empty allowlist
+// rejects requests whose model is absent — including an empty model (fail
+// closed for bodies the gateway cannot parse a model out of).
+func (a *AccessKeyAuth) ModelAllowed(model string) bool {
+	if a == nil || len(a.AllowedModels) == 0 {
+		return true
+	}
+	for _, m := range a.AllowedModels {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeAllowedModels trims, drops empties, and dedupes a comma-separated
+// model allowlist while preserving order.
+func NormalizeAllowedModels(raw string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range strings.Split(raw, ",") {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return strings.Join(out, ",")
+}
+
+func splitAllowedModels(raw string) []string {
+	norm := NormalizeAllowedModels(raw)
+	if norm == "" {
+		return nil
+	}
+	return strings.Split(norm, ",")
 }
 
 // AccessKeyFilter for list.
@@ -70,6 +124,10 @@ CREATE TABLE IF NOT EXISTS access_keys (
   label TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   rate_limit_per_min INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  token_quota INTEGER NOT NULL DEFAULT 0,
+  tokens_used INTEGER NOT NULL DEFAULT 0,
+  allowed_models TEXT NOT NULL DEFAULT '',
   last_used_at TEXT,
   created_at TEXT NOT NULL
 );
@@ -96,6 +154,19 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DES
 	if !cols["rate_limit_per_min"] {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE access_keys ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
+		}
+	}
+	// Migration for expiry / quota / allowlist (multi-tenant access keys).
+	for col, ddl := range map[string]string{
+		"expires_at":     `ALTER TABLE access_keys ADD COLUMN expires_at TEXT`,
+		"token_quota":    `ALTER TABLE access_keys ADD COLUMN token_quota INTEGER NOT NULL DEFAULT 0`,
+		"tokens_used":    `ALTER TABLE access_keys ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`,
+		"allowed_models": `ALTER TABLE access_keys ADD COLUMN allowed_models TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !cols[col] {
+			if _, err := s.db.ExecContext(ctx, ddl); err != nil {
+				return err
+			}
 		}
 	}
 	// Backfill key_hash for legacy rows so lookups take the indexed fast path.
@@ -204,12 +275,15 @@ func (s *Store) GetAccessKey(ctx context.Context, id int64, reveal bool) (*Acces
 
 	var k AccessKey
 	var en int
-	var lastUsed, created sql.NullString
+	var expires, lastUsed, created sql.NullString
 	var stored string
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, key_value, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0), last_used_at, created_at
+SELECT id, key_value, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0),
+       expires_at, COALESCE(token_quota,0), COALESCE(tokens_used,0), COALESCE(allowed_models,''),
+       last_used_at, created_at
 FROM access_keys WHERE id = ?`, id).Scan(
-		&k.ID, &stored, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin, &lastUsed, &created)
+		&k.ID, &stored, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin,
+		&expires, &k.TokenQuota, &k.TokensUsed, &k.AllowedModels, &lastUsed, &created)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("not found")
 	}
@@ -217,6 +291,7 @@ FROM access_keys WHERE id = ?`, id).Scan(
 		return nil, err
 	}
 	k.Enabled = en == 1
+	k.ExpiresAt = parseTimePtr(expires)
 	k.LastUsedAt = parseTimePtr(lastUsed)
 	if t := parseTimePtr(created); t != nil {
 		k.CreatedAt = *t
@@ -261,7 +336,9 @@ func (s *Store) ListAccessKeys(ctx context.Context, f AccessKeyFilter) ([]Access
 	}
 	args2 := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0), last_used_at, created_at
+SELECT id, key_prefix, label, enabled, COALESCE(rate_limit_per_min,0),
+       expires_at, COALESCE(token_quota,0), COALESCE(tokens_used,0), COALESCE(allowed_models,''),
+       last_used_at, created_at
 FROM access_keys WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
@@ -271,11 +348,13 @@ FROM access_keys WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	for rows.Next() {
 		var k AccessKey
 		var en int
-		var lastUsed, created sql.NullString
-		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin, &lastUsed, &created); err != nil {
+		var expires, lastUsed, created sql.NullString
+		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &en, &k.RateLimitPerMin,
+			&expires, &k.TokenQuota, &k.TokensUsed, &k.AllowedModels, &lastUsed, &created); err != nil {
 			return nil, 0, err
 		}
 		k.Enabled = en == 1
+		k.ExpiresAt = parseTimePtr(expires)
 		k.LastUsedAt = parseTimePtr(lastUsed)
 		if t := parseTimePtr(created); t != nil {
 			k.CreatedAt = *t
@@ -351,6 +430,76 @@ func (s *Store) SetAccessKeyRateLimit(ctx context.Context, id int64, rpm int) er
 	return nil
 }
 
+// SetAccessKeyExpiresAt sets (or clears, when at is nil) the key's expiry.
+func (s *Store) SetAccessKeyExpiresAt(ctx context.Context, id int64, at *time.Time) error {
+	var v any
+	if at != nil {
+		v = fmtTime(*at)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE access_keys SET expires_at = ? WHERE id = ?`, v, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
+// SetAccessKeyTokenQuota sets the lifetime total_tokens budget (0 = unlimited).
+func (s *Store) SetAccessKeyTokenQuota(ctx context.Context, id int64, quota int64) error {
+	if quota < 0 {
+		return fmt.Errorf("token_quota must be >= 0")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE access_keys SET token_quota = ? WHERE id = ?`, quota, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
+// SetAccessKeyAllowedModels stores a normalized comma-separated model
+// allowlist (empty = all models allowed).
+func (s *Store) SetAccessKeyAllowedModels(ctx context.Context, id int64, models string) error {
+	norm := NormalizeAllowedModels(models)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE access_keys SET allowed_models = ? WHERE id = ?`, norm, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
+// ResetAccessKeyTokensUsed zeroes the accumulated usage counter (explicit
+// admin reset — the only supported mutation besides the pipeline bump).
+func (s *Store) ResetAccessKeyTokensUsed(ctx context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE access_keys SET tokens_used = 0 WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("not found")
+	}
+	return nil
+}
+
 // InsertAdminAudit records a sensitive admin action (e.g. access-key reveal).
 func (s *Store) InsertAdminAudit(ctx context.Context, action, targetType string, targetID int64, detail string) error {
 	s.mu.Lock()
@@ -392,7 +541,10 @@ func (s *Store) ValidateAccessKey(ctx context.Context, plain string) (bool, erro
 	return auth != nil, err
 }
 
-// AuthenticateAccessKey validates the client key and returns id + rate limit for hot-path use.
+// AuthenticateAccessKey validates the client key and returns id + limits for
+// hot-path use. Expired keys are rejected exactly like a wrong key; quota
+// exhaustion is NOT an auth failure — the fields are surfaced so the /v1
+// middleware can answer 429 instead of 401.
 func (s *Store) AuthenticateAccessKey(ctx context.Context, plain string) (*AccessKeyAuth, error) {
 	plain = strings.TrimSpace(plain)
 	if plain == "" {
@@ -404,9 +556,14 @@ func (s *Store) AuthenticateAccessKey(ctx context.Context, plain string) (*Acces
 	var enabled int
 	var rpm int
 	var stored string
+	var expires sql.NullString
+	var quota, used int64
+	var allowed string
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE key_hash = ? LIMIT 1`,
-		hash).Scan(&id, &enabled, &rpm, &stored)
+SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value,
+       expires_at, COALESCE(token_quota,0), COALESCE(tokens_used,0), COALESCE(allowed_models,'')
+FROM access_keys WHERE key_hash = ? LIMIT 1`,
+		hash).Scan(&id, &enabled, &rpm, &stored, &expires, &quota, &used, &allowed)
 	s.mu.RUnlock()
 	if err == sql.ErrNoRows {
 		return s.authenticateAccessKeySlow(ctx, plain)
@@ -417,6 +574,9 @@ SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value FROM access_keys W
 	if enabled != 1 {
 		return nil, nil
 	}
+	if accessKeyExpired(expires) {
+		return nil, nil
+	}
 	opened, err := s.openKey(stored)
 	if err != nil {
 		return nil, err
@@ -425,7 +585,17 @@ SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value FROM access_keys W
 		return nil, nil
 	}
 	s.touchAccessKeyLastUsed(id)
-	return &AccessKeyAuth{ID: id, RateLimitPerMin: rpm}, nil
+	return &AccessKeyAuth{
+		ID: id, RateLimitPerMin: rpm,
+		TokenQuota: quota, TokensUsed: used,
+		AllowedModels: splitAllowedModels(allowed),
+	}, nil
+}
+
+// accessKeyExpired treats a set, non-future expires_at as expired.
+func accessKeyExpired(expires sql.NullString) bool {
+	t := parseTimePtr(expires)
+	return t != nil && !t.After(nowUTC())
 }
 
 func (s *Store) touchAccessKeyLastUsed(id int64) {
@@ -460,7 +630,9 @@ func (s *Store) authenticateAccessKeySlow(ctx context.Context, plain string) (*A
 	}
 	s.mu.RLock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`)
+SELECT id, COALESCE(rate_limit_per_min,0), key_value,
+       expires_at, COALESCE(token_quota,0), COALESCE(tokens_used,0), COALESCE(allowed_models,'')
+FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`)
 	if err != nil {
 		s.mu.RUnlock()
 		return nil, err
@@ -470,17 +642,27 @@ SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enab
 		var id int64
 		var rpm int
 		var stored string
-		if err := rows.Scan(&id, &rpm, &stored); err != nil {
+		var expires sql.NullString
+		var quota, used int64
+		var allowed string
+		if err := rows.Scan(&id, &rpm, &stored, &expires, &quota, &used, &allowed); err != nil {
 			_ = rows.Close()
 			s.mu.RUnlock()
 			return nil, err
+		}
+		if accessKeyExpired(expires) {
+			continue
 		}
 		opened, err := s.openKey(stored)
 		if err != nil {
 			continue
 		}
 		if secureEqual(opened, plain) {
-			match = &AccessKeyAuth{ID: id, RateLimitPerMin: rpm}
+			match = &AccessKeyAuth{
+				ID: id, RateLimitPerMin: rpm,
+				TokenQuota: quota, TokensUsed: used,
+				AllowedModels: splitAllowedModels(allowed),
+			}
 			break
 		}
 	}

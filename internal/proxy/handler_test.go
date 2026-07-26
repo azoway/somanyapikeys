@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/azoway/somanyapikeys/internal/auth"
 	"github.com/azoway/somanyapikeys/internal/keypool"
 	"github.com/azoway/somanyapikeys/internal/store"
 )
@@ -577,5 +579,116 @@ func TestGuardedClientRedirects(t *testing.T) {
 	allowAll := NewGuardedHTTPClient(0, 0, func(network, address string) error { return nil })
 	if _, err := allowAll.Get(loop.URL); err == nil || !strings.Contains(err.Error(), "stopped after 5 redirects") {
 		t.Fatalf("want redirect cap, got %v", err)
+	}
+}
+
+// withAccessKey attaches AccessKeyAuth to the request context the way
+// auth.RequireBearerMulti does in production.
+func withAccessKey(r *http.Request, a *store.AccessKeyAuth) *http.Request {
+	return r.WithContext(auth.WithAccessKeyAuth(r.Context(), a))
+}
+
+func TestModelAllowlistBlocksWithoutUpstreamCall(t *testing.T) {
+	env := newProxyEnv(t)
+	var upstreamCalls atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		_, _ = io.WriteString(w, `{"id":"ok"}`)
+	}))
+	defer up.Close()
+	env.addKey(t, up.URL, "sk-test-key-aaaa0001", 100)
+
+	ak := &store.AccessKeyAuth{ID: 7, AllowedModels: []string{"allowed-model"}}
+	cases := []struct {
+		name  string
+		model string
+	}{
+		{"unlisted model", `{"model":"forbidden-model"}`},
+		{"empty model with allowlist", `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			env.h.ServeHTTP(rec, withAccessKey(chatReq(tc.model), ak))
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, `"code":"model_not_allowed"`) || !strings.Contains(body, `"message"`) {
+				t.Fatalf("403 body=%s, want an OpenAI-style model_not_allowed error", body)
+			}
+			if n := upstreamCalls.Load(); n != 0 {
+				t.Fatalf("upstream called %d times; a disallowed model must not reach any key", n)
+			}
+			lr, ok := env.sink.lastReq()
+			if !ok || lr.Success || lr.StatusCode != 403 {
+				t.Fatalf("request log %+v ok=%v want success=false status=403", lr, ok)
+			}
+			if lr.AccessKeyID == nil || *lr.AccessKeyID != 7 {
+				t.Fatalf("request log access_key_id=%v want 7", lr.AccessKeyID)
+			}
+			if lr.KeyID != nil {
+				t.Fatalf("blocked request must not be attributed to an upstream key: %+v", lr)
+			}
+		})
+	}
+	// No key blame either.
+	if k := keyByPriority(t, env.st, 100); k.FailCount != 0 || k.SuccessCount != 0 {
+		t.Fatalf("upstream key counters moved: fail=%d success=%d", k.FailCount, k.SuccessCount)
+	}
+}
+
+func TestModelAllowlistPassAndAttribution(t *testing.T) {
+	env := newProxyEnv(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"ok","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)
+	}))
+	defer up.Close()
+	env.addKey(t, up.URL, "sk-test-key-aaaa0001", 100)
+
+	ak := &store.AccessKeyAuth{ID: 42, AllowedModels: []string{"allowed-model"}}
+	rec := httptest.NewRecorder()
+	env.h.ServeHTTP(rec, withAccessKey(chatReq(`{"model":"allowed-model"}`), ak))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	lr, ok := env.sink.lastReq()
+	if !ok || !lr.Success || lr.TotalTokens != 3 {
+		t.Fatalf("request log %+v ok=%v", lr, ok)
+	}
+	if lr.AccessKeyID == nil || *lr.AccessKeyID != 42 {
+		t.Fatalf("attribution lost: access_key_id=%v want 42", lr.AccessKeyID)
+	}
+
+	// Without an access key on the context (legacy gateway token), no attribution.
+	rec2 := httptest.NewRecorder()
+	env.h.ServeHTTP(rec2, chatReq(`{"model":"any-model"}`))
+	if rec2.Code != 200 {
+		t.Fatalf("legacy call code=%d", rec2.Code)
+	}
+	lr2, _ := env.sink.lastReq()
+	if lr2.AccessKeyID != nil {
+		t.Fatalf("legacy call must have nil access_key_id: %+v", lr2)
+	}
+}
+
+func TestEmptyAllowlistAdmitsAllModels(t *testing.T) {
+	env := newProxyEnv(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"ok"}`)
+	}))
+	defer up.Close()
+	env.addKey(t, up.URL, "sk-test-key-aaaa0001", 100)
+
+	rec := httptest.NewRecorder()
+	env.h.ServeHTTP(rec, withAccessKey(chatReq(`{"model":"whatever"}`), &store.AccessKeyAuth{ID: 5}))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	lr, ok := env.sink.lastReq()
+	if !ok || lr.AccessKeyID == nil || *lr.AccessKeyID != 5 {
+		t.Fatalf("request log %+v ok=%v want access_key_id=5", lr, ok)
 	}
 }
