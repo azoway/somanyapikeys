@@ -1011,6 +1011,9 @@ function actionBadge(action) {
 /* ── Login ── */
 
 function renderLogin() {
+  // Invalidate any in-flight render() so it can neither paint over the login
+  // screen nor commit its (possibly stale-token) responses into state.
+  renderSeq++;
   const app = $("#app");
   app.innerHTML = `
     <div class="login-screen">
@@ -2551,7 +2554,8 @@ function captureUI() {
 
 function restoreUI(snap) {
   if (!snap) return;
-  if (snap.scrollY) window.scrollTo(0, snap.scrollY);
+  // scroll unconditionally: 0 is a valid target (navigation lands at the top)
+  window.scrollTo(0, snap.scrollY || 0);
   let el = null;
   if (snap.id) el = document.getElementById(snap.id);
   else if (snap.sel) {
@@ -2584,31 +2588,47 @@ async function render() {
     renderLogin();
     return;
   }
-  // load page-specific data
+  // Commit a loader's patch into state only while this render is still the
+  // newest. A superseded render must neither paint nor leave its (older)
+  // response in state, where event handlers ([data-toggle], #check-all,
+  // [data-prio], ...) would act on rows that no longer match the DOM.
+  const commit = (patch) => {
+    if (seq !== renderSeq || !state.token) return false;
+    Object.assign(state, patch);
+    return true;
+  };
+  // load page-specific data; re-check freshness after EVERY await
   try {
     if (state.page === "keys") {
-      await loadKeys();
+      if (!commit(await loadKeys())) return;
       // models list for probe dropdown (cache ok if empty)
       if (!state.discoveredModels?.length || !state.modelMaps) {
         try {
-          await loadModelsPage();
+          if (!commit(await loadModelsPage())) return;
         } catch (_) {
           /* optional */
         }
       }
     }
-    if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models" || state.page === "chat") await loadEndpoints();
-    if (state.page === "logs" || state.page === "reqlogs" || state.page === "schedlogs") {
-      if (state.logTab === "schedule" || state.page === "schedlogs") await loadSchedLogs();
-      else await loadReqLogs();
+    if (state.page === "import" || state.page === "endpoints" || state.page === "keys" || state.page === "models" || state.page === "chat") {
+      if (!commit(await loadEndpoints())) return;
     }
-    if (state.page === "models" || state.page === "chat") await loadModelsPage();
-    if (state.page === "dashboard" || state.page === "chat") await loadAccessKeys();
+    if (state.page === "logs" || state.page === "reqlogs" || state.page === "schedlogs") {
+      if (state.logTab === "schedule" || state.page === "schedlogs") {
+        if (!commit(await loadSchedLogs())) return;
+      } else if (!commit(await loadReqLogs())) return;
+    }
+    if (state.page === "models" || state.page === "chat") {
+      if (!commit(await loadModelsPage())) return;
+    }
+    if (state.page === "dashboard" || state.page === "chat") {
+      if (!commit(await loadAccessKeys())) return;
+    }
     if (state.page === "chat") {
       // upstream mode needs pool keys; keep list fresh without resetting chat state
       if (state.chat?.mode === "upstream" || !(state.keys || []).length) {
         try {
-          await loadKeys();
+          if (!commit(await loadKeys())) return;
         } catch (_) {
           /* optional */
         }
@@ -2623,10 +2643,11 @@ async function render() {
       }
     }
     if (state.page === "settings" || state.page === "probe") {
-      state.settings = await api("/admin/api/settings");
+      if (!commit({ settings: await api("/admin/api/settings") })) return;
     }
   } catch (err) {
     if (!state.token) return; // 401: api() already cleared the token and rendered login
+    if (seq !== renderSeq) return; // superseded: don't toast for a page the user already left
     toast(err.message, "err");
   }
 
@@ -2764,7 +2785,7 @@ function bindPage() {
         });
         state.lastCreatedAccessKey = ak;
         toast(t("toast_ak_created"));
-        await loadAccessKeys();
+        Object.assign(state, await loadAccessKeys());
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2841,7 +2862,7 @@ function bindPage() {
             body: JSON.stringify({ rate_limit_per_min: rpm }),
           });
           toast(t("toast_rpm_set", { v: rpm || t("unlimited") }));
-          await loadAccessKeys();
+          Object.assign(state, await loadAccessKeys());
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -2858,7 +2879,7 @@ function bindPage() {
             method: "PATCH",
             body: JSON.stringify({ enabled: !cur.enabled }),
           });
-          await loadAccessKeys();
+          Object.assign(state, await loadAccessKeys());
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -2873,7 +2894,7 @@ function bindPage() {
           await api(`/admin/api/access-keys/${btn.dataset.akDel}`, { method: "DELETE" });
           if (state.revealedAccessKey?.id === delId) state.revealedAccessKey = null;
           toast(t("deleted"));
-          await loadAccessKeys();
+          Object.assign(state, await loadAccessKeys());
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -3027,7 +3048,7 @@ function bindPage() {
           state.keyTest = { ...kt, running: false, result: res };
           toast(res.ok ? t("toast_test_ok", { ms: res.latency_ms }) : t("toast_test_fail", { status: res.status || res.status_code }), res.ok ? "ok" : "err");
           await loadStats();
-          await loadKeys();
+          Object.assign(state, await loadKeys());
           render();
         } catch (err) {
           state.keyTest = { ...kt, running: false, result: { ok: false, error_message: err.message, status: "error" } };
@@ -3111,7 +3132,7 @@ function bindPage() {
           body: JSON.stringify({ name, base_url }),
         });
         toast(t("toast_ep_added"));
-        await loadEndpoints();
+        Object.assign(state, await loadEndpoints());
         await loadStats();
         render();
       } catch (err) {
@@ -3162,7 +3183,7 @@ function bindPage() {
     });
     $("#btn-models-refresh")?.addEventListener("click", async () => {
       try {
-        await loadModelsPage();
+        Object.assign(state, await loadModelsPage());
         render();
         toast(t("toast_refreshed"));
       } catch (err) {
@@ -3183,7 +3204,7 @@ function bindPage() {
         const total = res.endpoints_total ?? 0;
         const errs = (res.results || []).filter((r) => r.error).map((r) => `${r.endpoint_name || r.endpoint_id}: ${r.error}`);
         toast(errs.length ? t("toast_discover_partial", { ok, total, err: errs[0] }) : t("toast_discover_done", { ok, total }), errs.length ? "err" : "ok");
-        await loadModelsPage();
+        Object.assign(state, await loadModelsPage());
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -3213,7 +3234,7 @@ function bindPage() {
           body: JSON.stringify({ client_model, target_model, endpoint_id, note }),
         });
         toast(t("toast_map_added"));
-        await loadModelsPage();
+        Object.assign(state, await loadModelsPage());
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -3231,7 +3252,7 @@ function bindPage() {
           body: JSON.stringify({ text }),
         });
         toast(t("toast_map_import_done", { inserted: res.inserted || 0, updated: res.updated || 0, invalid: res.invalid || 0 }));
-        await loadModelsPage();
+        Object.assign(state, await loadModelsPage());
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -3247,7 +3268,7 @@ function bindPage() {
             method: "PATCH",
             body: JSON.stringify({ enabled: !cur.enabled }),
           });
-          await loadModelsPage();
+          Object.assign(state, await loadModelsPage());
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -3260,7 +3281,7 @@ function bindPage() {
         try {
           await api(`/admin/api/model-maps/${btn.dataset.mapDel}`, { method: "DELETE" });
           toast(t("deleted"));
-          await loadModelsPage();
+          Object.assign(state, await loadModelsPage());
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -3294,7 +3315,7 @@ function bindPage() {
       syncChatFields();
       if (state.chat.mode === "upstream") {
         try {
-          await loadKeys();
+          Object.assign(state, await loadKeys());
         } catch (_) {}
       }
       render();
@@ -3819,14 +3840,16 @@ async function loadConfig() {
   state.config = await api("/admin/api/config");
   state.settings = await api("/admin/api/settings");
 }
+// The load* helpers below return a patch of state fields instead of writing
+// state themselves, so callers decide when (and whether) to commit: render()
+// drops patches from superseded runs, event handlers apply them immediately.
 async function loadEndpoints() {
   const data = await api("/admin/api/endpoints");
-  state.endpoints = data.items || [];
+  return { endpoints: data.items || [] };
 }
 async function loadAccessKeys() {
   const data = await api("/admin/api/access-keys?limit=100");
-  state.accessKeys = data.items || [];
-  state.accessTotal = data.total || 0;
+  return { accessKeys: data.items || [], accessTotal: data.total || 0 };
 }
 async function loadModelsPage() {
   const p = new URLSearchParams();
@@ -3835,8 +3858,7 @@ async function loadModelsPage() {
     api(`/admin/api/models?${p}`),
     api("/admin/api/model-maps"),
   ]);
-  state.discoveredModels = models.items || [];
-  state.modelMaps = maps.items || [];
+  return { discoveredModels: models.items || [], modelMaps: maps.items || [] };
 }
 async function loadKeys() {
   const p = new URLSearchParams();
@@ -3847,8 +3869,7 @@ async function loadKeys() {
   if (state.filter.endpoint_id) p.set("endpoint_id", state.filter.endpoint_id);
   if (state.filter.q) p.set("q", state.filter.q);
   const data = await api(`/admin/api/keys?${p}`);
-  state.keys = data.items || [];
-  state.total = data.total || 0;
+  return { keys: data.items || [], total: data.total || 0 };
 }
 async function loadReqLogs() {
   const p = new URLSearchParams();
@@ -3857,8 +3878,7 @@ async function loadReqLogs() {
   if (state.logFilter.request_id) p.set("request_id", state.logFilter.request_id);
   if (state.logFilter.success) p.set("success", state.logFilter.success);
   const data = await api(`/admin/api/logs/requests?${p}`);
-  state.reqLogs = data.items || [];
-  state.reqTotal = data.total || 0;
+  return { reqLogs: data.items || [], reqTotal: data.total || 0 };
 }
 async function loadSchedLogs() {
   const p = new URLSearchParams();
@@ -3866,13 +3886,13 @@ async function loadSchedLogs() {
   p.set("offset", String(state.schedOffset));
   if (state.logFilter.request_id) p.set("request_id", state.logFilter.request_id);
   const data = await api(`/admin/api/logs/schedule?${p}`);
-  state.schedLogs = data.items || [];
-  state.schedTotal = data.total || 0;
+  return { schedLogs: data.items || [], schedTotal: data.total || 0 };
 }
 
 async function refreshAll(showToast) {
   try {
-    await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
+    const [, , eps] = await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
+    Object.assign(state, eps);
     if (showToast) toast(t("toast_refreshed"));
     if (showToast) render();
   } catch (err) {
@@ -3883,7 +3903,8 @@ async function refreshAll(showToast) {
 
 async function bootApp() {
   try {
-    await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
+    const [, , eps] = await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
+    Object.assign(state, eps);
     render();
   } catch (err) {
     // 401 is handled centrally in api() (token cleared + login rendered).
