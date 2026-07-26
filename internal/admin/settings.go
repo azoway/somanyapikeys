@@ -1,0 +1,81 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/azoway/somanyapikeys/internal/runtimecfg"
+)
+
+func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{
+		"probe_enabled":        a.Probe.Enabled(),
+		"probe_auto_disable":   a.Pool.AutoDisable(),
+		"probe_interval":       a.Probe.Interval().String(),
+		"probe_concurrency":    a.Config.ProbeConcurrency,
+		"probe_running":        a.Probe.Running(),
+		"probe_smart":          a.Probe.Smart(),
+		"stream_include_usage": a.Config.StreamIncludeUsage,
+	}
+	if a.LogClean != nil {
+		out["log_cleanup_enabled"] = a.LogClean.Enabled()
+		out["log_cleanup_interval"] = a.LogClean.Interval().String()
+		out["log_keep_request"] = a.LogClean.KeepRequest()
+		out["log_keep_schedule"] = a.LogClean.KeepSchedule()
+		out["log_cleanup_running"] = a.LogClean.Running()
+		if t := a.LogClean.LastRunAt(); t != nil {
+			out["log_cleanup_last_at"] = t.Format(time.RFC3339)
+		} else if v, _ := a.Store.GetMeta(r.Context(), "log_cleanup_last_at"); v != "" {
+			out["log_cleanup_last_at"] = v
+		}
+		delR, delS := a.LogClean.LastDeleted()
+		out["log_cleanup_last_deleted_request"] = delR
+		out["log_cleanup_last_deleted_schedule"] = delS
+	}
+	if reqN, schedN, err := a.Store.LogCounts(r.Context()); err == nil {
+		out["log_request_count"] = reqN
+		out["log_schedule_count"] = schedN
+	}
+	writeJSON(w, 200, out)
+}
+
+type settingsReq struct {
+	ProbeEnabled       *bool   `json:"probe_enabled"`
+	ProbeAutoDisable   *bool   `json:"probe_auto_disable"`
+	ProbeInterval      *string `json:"probe_interval"`
+	ProbeSmart         *bool   `json:"probe_smart"`
+	LogCleanupEnabled  *bool   `json:"log_cleanup_enabled"`
+	LogCleanupInterval *string `json:"log_cleanup_interval"`
+	LogKeepRequest     *int    `json:"log_keep_request"`
+	LogKeepSchedule    *int    `json:"log_keep_schedule"`
+}
+
+func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
+	var req settingsReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	patch := runtimecfg.Patch{
+		ProbeEnabled:       req.ProbeEnabled,
+		ProbeAutoDisable:   req.ProbeAutoDisable,
+		ProbeInterval:      req.ProbeInterval,
+		ProbeSmart:         req.ProbeSmart,
+		LogCleanupEnabled:  req.LogCleanupEnabled,
+		LogCleanupInterval: req.LogCleanupInterval,
+		LogKeepRequest:     req.LogKeepRequest,
+		LogKeepSchedule:    req.LogKeepSchedule,
+	}
+	if err := a.runtime().Apply(r.Context(), patch); err != nil {
+		var ve *runtimecfg.ValidationError
+		if errors.As(err, &ve) {
+			writeErr(w, 400, ve.Msg)
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	a.getSettings(w, r)
+}
