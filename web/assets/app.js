@@ -64,6 +64,329 @@ const I18N = {
     logout: "退出",
     refresh: "刷新",
     source: "Source",
+    login_expired: "登录已失效",
+    console: "控制台",
+    topbar_meta: "{n} 端点 · OpenAI 兼容代理",
+    // common actions / labels
+    copy: "复制",
+    copied: "已复制",
+    show: "查看",
+    hide: "隐藏",
+    dismiss: "关闭",
+    close: "关闭",
+    create: "创建",
+    delete: "删除",
+    deleted: "已删除",
+    enable: "启用",
+    disable: "禁用",
+    apply: "应用",
+    all: "全部",
+    export: "导出",
+    rotate: "轮换",
+    probe: "探测",
+    probing: "探测中…",
+    unlimited: "不限",
+    on_short: "开",
+    off_short: "关",
+    toast_refreshed: "已刷新",
+    toast_exported: "已导出",
+    n_minutes: "{n} 分钟",
+    n_hours: "{n} 小时",
+    n_days: "{n} 天",
+    // dashboard
+    dash_pool_keys: "池 Key",
+    dash_pool_keys_hint: "上游池记录",
+    dash_available: "可用",
+    dash_available_hint: "启用且未冷却",
+    dash_enabled: "启用中",
+    dash_disabled_hint: "禁用 {n}",
+    dash_endpoints: "端点",
+    dash_success: "成功调用",
+    dash_client_keys: "访问密钥",
+    dash_total: "总计",
+    dash_total_hint: "保留日志内",
+    dash_input: "输入",
+    dash_output: "输出",
+    dash_overview: "概览",
+    dash_overview_sub: "最近探测 {time} · 自动禁用失效 {auto}",
+    dash_probe_all: "立即全量探测",
+    dash_import_keys: "导入 Key",
+    dash_tokens_title: "Tokens",
+    dash_tokens_sub: "仅解析到 usage 的请求 · 流式默认注入 include_usage",
+    th_reqs: "请求",
+    dash_no_usage: "暂无 usage 样本。",
+    // keys panel (dashboard)
+    keys_panel_title: "密钥",
+    keys_panel_sub: "管理「访问密钥」（客户端 /v1）与「管理密钥」（登录控制台）。上游厂商 Key 仍在 Key 列表。",
+    tab_access_keys: "访问密钥",
+    tab_admin_token: "管理密钥",
+    ak_new: "新访问密钥",
+    ak_label_ph: "备注",
+    ak_custom_ph: "自定义（可选）",
+    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> 调用 <span class=\"code\">/v1</span>",
+    ak_empty: "暂无访问密钥",
+    ak_empty_hint: "首次启动会自动生成。",
+    ak_rpm_title: "每分钟上限 · 0=不限",
+    th_secret: "密钥",
+    th_label: "备注",
+    th_on: "启用",
+    th_used: "最近使用",
+    admin_rotated_banner: "管理密钥已轮换 — 请立即保存",
+    admin_token_title: "管理密钥",
+    admin_token_desc: "用于登录本控制台与调用 /admin/api。前缀 sk-admin-… · 轮换后旧会话立即失效。",
+    admin_hidden: "已隐藏 — 点击查看",
+    admin_token_note: "首次启动写入 <span class=\"code\">data/credentials.txt</span>。轮换后本浏览器会话会自动更新；其他设备需重新登录。",
+    toast_empty_token: "密钥为空",
+    confirm_rotate: "确认轮换管理密钥？旧密钥立即失效；本浏览器会自动更新登录态，其他设备需重新登录。",
+    toast_rotated: "管理密钥已轮换",
+    toast_ak_created: "访问密钥已创建",
+    toast_rpm_set: "RPM 已设为 {v}",
+    confirm_del_ak: "删除该访问密钥？",
+    // keys page
+    keys_title: "API Key 列表",
+    keys_sub: "共 {total} 条 · 按优先级降序 · 单页 {limit} · 雷达按钮可自定义模型/对话探测",
+    all_endpoints: "全部端点",
+    filter_enabled_any: "启用状态",
+    filter_enabled_only: "仅启用",
+    filter_disabled_only: "仅禁用",
+    keys_search_ph: "搜索 prefix / label / 端点…",
+    selected: "已选",
+    clear_selection: "清除选择",
+    prio_title: "优先级越高越先调度",
+    set_priority: "改优先级",
+    key_test_title: "单 Key 对话探测",
+    th_priority: "优先级",
+    th_endpoint: "端点",
+    th_status: "状态",
+    th_enabled: "启用",
+    th_success: "成功",
+    th_fail: "失败",
+    th_last_used: "最近使用",
+    th_error: "错误",
+    th_name: "名称",
+    prompt_priority: "设置优先级 (0-1000，越大越优先)",
+    invalid_number: "无效数字",
+    toast_priority_set: "优先级已设为 {p}",
+    confirm_del_key: "删除该 Key？",
+    key_not_on_page: "Key 不在当前页",
+    select_or_enter_model: "请选择或输入模型",
+    toast_test_ok: "探测成功 · {ms}ms",
+    toast_test_fail: "探测失败 · {status}",
+    confirm_del_selected: "删除选中的 {n} 个 Key？",
+    toast_probing_n: "探测 {n} 个…",
+    toast_probe_result: "完成 valid={valid} invalid={invalid} other={other}",
+    toast_batch_done: "已处理 {n} 条",
+    // key test modal
+    key_test_running: "请求上游中…",
+    key_test_reply: "模型回复",
+    key_test_error_label: "错误 / 说明",
+    key_test_raw: "原始响应",
+    key_test_model: "探测模型",
+    key_test_model_custom_ph: "或输入自定义 model id",
+    key_test_message_label: "对话内容（user）",
+    key_test_send: "发送探测",
+    // import page
+    import_endpoint_label: "API 端点（OpenAI 兼容）",
+    import_no_endpoint: "请先添加端点",
+    import_priority_label: "调度优先级（0–1000，越大越优先）",
+    import_label_label: "可选 Label",
+    import_label_ph: "例如 batch-nvidia-2026",
+    import_submit: "导入到池",
+    import_count: "{n} 行待导入",
+    help_title: "说明",
+    import_help_1: "端点可选系统预置（NVIDIA）或在「API 端点」页自定义。",
+    import_help_2: "仅支持 <strong>OpenAI 兼容</strong> 上游（chat/completions、models 等）。",
+    import_help_3: "同一批 Key 共用端点与优先级；导入后可在 Key列表 单条修改优先级。",
+    import_help_4: "优先级高的 Key 优先被调度；同优先级内轮询。",
+    import_help_5: "重复 Key 自动跳过，不覆盖已有状态。",
+    paste_keys_first: "请粘贴 Key",
+    select_endpoint_first: "请选择端点",
+    toast_import_done: "导入完成：新增 {inserted}，跳过 {skipped}，无效 {invalid} · P{priority}",
+    // endpoints page
+    ep_list_title: "已配置端点",
+    ep_list_sub: "Key 导入时绑定 · 探测与代理按 Key 端点转发",
+    ep_empty: "暂无端点",
+    ep_system: "系统预置",
+    ep_add_title: "添加自定义端点",
+    ep_name_ph: "例如 OpenAI / 自建网关",
+    ep_url_label: "Base URL（OpenAI 兼容，含 /v1）",
+    ep_add_btn: "添加端点",
+    ep_add_note: "系统预置：<span class=\"code\">https://integrate.api.nvidia.com/v1</span>。自定义端点须为 OpenAI 兼容协议。",
+    base_url_required: "请填写 Base URL",
+    toast_ep_added: "端点已添加",
+    confirm_del_ep: "删除该端点？需先清空绑定 Key。",
+    // models page
+    models_title: "上游模型探测",
+    models_sub: "对端点发 GET /models 拉取支持的模型列表并缓存 · 共 {n} 条显示",
+    models_filter_ph: "筛选 model id",
+    models_refresh: "刷新缓存",
+    models_discover: "探测模型",
+    models_empty: "暂无模型缓存",
+    models_empty_desc: "选择端点后点击「探测模型」，需该端点下有启用中的 Key",
+    th_discovered: "探测时间",
+    map_btn: "映射",
+    map_btn_title: "以此为上游目标新建映射",
+    map_global: "全局",
+    maps_title: "模型映射",
+    maps_sub: "客户端请求中的 model 在转发前改写为上游真实 model · 端点规则优先于全局",
+    map_client_label: "客户端 Model",
+    map_client_ph: "例如 gpt-4o / claude-3 / *（兜底）",
+    map_target_label: "上游 Target Model",
+    map_target_ph: "例如 meta/llama-3.1-8b-instruct",
+    map_scope_label: "作用范围",
+    map_note_label: "备注（可选）",
+    map_note_ph: "说明用途",
+    map_global_all: "全局（所有端点）",
+    map_add_btn: "添加映射",
+    map_import_summary: "批量导入映射（CSV）",
+    map_import_label: "client_model,target_model[,endpoint_id][,note] 每行一条（client_model 可用 * 兜底）",
+    map_import_btn: "批量导入",
+    map_note_html: "解析顺序：端点精确 → 全局精确 → 端点 <span class=\"code\">*</span> → 全局 <span class=\"code\">*</span> → 原样转发。<span class=\"code\">*</span> 为全量兜底（不是前缀通配），不会出现在 <span class=\"code\">GET /v1/models</span>。请求日志记录客户端原始 model 与 mapped_model；调度日志在改写时标注 <span class=\"code\">model A → B</span>。",
+    th_client: "客户端",
+    th_target: "上游目标",
+    th_scope: "范围",
+    th_note: "备注",
+    maps_empty: "暂无映射",
+    toast_discovering: "正在探测上游模型…",
+    toast_discover_done: "探测完成 {ok}/{total} 端点",
+    toast_discover_partial: "完成 {ok}/{total} · {err}",
+    toast_map_from: "已填入上游目标，请填写客户端 model",
+    map_fields_required: "请填写客户端与上游 model",
+    toast_map_added: "映射已添加",
+    paste_csv_first: "请粘贴 CSV 行",
+    toast_map_import_done: "导入完成：新增 {inserted} · 更新 {updated} · 无效 {invalid}",
+    confirm_del_map: "删除该映射？",
+    // chat page
+    chat_empty_title: "在线试聊",
+    chat_empty_sub: "「网关」模式用访问密钥走完整 /v1 调度；「单 Key」模式固定一把上游池 Key。",
+    chat_role_assistant: "助手",
+    chat_role_you: "你",
+    chat_session: "会话配置",
+    chat_session_sub: "网关模式与真实客户端调用路径一致",
+    chat_mode: "模式",
+    chat_mode_gateway: "网关（访问密钥）",
+    chat_mode_upstream: "单上游 Key",
+    chat_access_key: "访问密钥",
+    chat_select: "— 选择 —",
+    chat_no_access_keys: "暂无访问密钥",
+    chat_upstream_key: "上游 Key",
+    chat_no_upstream_keys: "列表为空时可先打开 Key 列表刷新",
+    chat_model: "模型",
+    chat_stream: "流式输出",
+    chat_stream_gateway_only: "— 仅网关模式",
+    chat_system_label: "System（可选）",
+    chat_clear: "清空会话",
+    chat_conversation: "对话",
+    chat_messages: "条消息",
+    chat_generating: " · 生成中…",
+    chat_input_ph: "输入消息… Enter 发送，Shift+Enter 换行",
+    chat_stop: "停止",
+    chat_send: "发送",
+    chat_enter_message: "请输入消息",
+    chat_select_model: "请选择模型",
+    chat_select_ak: "请选择访问密钥",
+    chat_select_uk: "请选择上游 Key",
+    chat_empty_response: "（空响应）",
+    chat_stopped: "已停止",
+    // probe page
+    probe_title: "Key 探测",
+    probe_sub: "对各 Key 发最小 chat/completions（max_tokens=1）校验鉴权；不用 /models（NVIDIA 对坏 Key 也返回 200）",
+    probe_scheduled: "定时探测",
+    probe_scheduled_desc: "按下方频率自动扫描启用中的 Key（智能模式可跳过近期 valid）",
+    probe_smart: "智能探测",
+    probe_smart_desc: "定时任务优先问题 Key；近期 valid 可跳过以省配额。手动「立即全量」仍扫全部",
+    probe_interval: "探测频率",
+    probe_interval_desc: "当前 <span class=\"code\">{current}</span> · 范围 1m–365d",
+    probe_interval_warn: "间隔 ≥7 天时失效 Key 可能长期留在池中",
+    probe_custom_ph: "如 45m / 7d",
+    probe_apply_custom: "应用自定义",
+    probe_auto_disable: "自动禁用失效 Key",
+    probe_auto_disable_desc: "invalid / exhausted 时自动 enabled=false",
+    probe_all_now: "立即全量探测",
+    probe_all_now_desc: "并发探测所有启用 Key",
+    probe_start: "开始探测",
+    toast_probe_on: "已开启定时探测",
+    toast_probe_off: "已关闭定时探测",
+    toast_smart_on: "已开启智能探测",
+    toast_smart_off: "已关闭智能探测（定时全量）",
+    toast_autodisable_on: "已开启自动禁用",
+    toast_autodisable_off: "已关闭自动禁用",
+    interval_required: "请输入间隔，例如 45m、2h 或 7d",
+    toast_interval_set: "探测频率已设为 {v}",
+    toast_probe_all_started: "全量探测已开始…",
+    toast_probe_all_done: "探测完成：valid {valid} / invalid {invalid} / other {other}",
+    // settings page
+    cleanup_title: "日志自动清理",
+    cleanup_sub: "限制 request_logs / schedule_logs 行数，避免 SQLite 无限膨胀",
+    cleanup_enable: "启用自动清理",
+    cleanup_enable_desc: "按间隔删除超出保留条数的旧日志（默认开启）",
+    cleanup_interval: "清理间隔",
+    cleanup_interval_desc: "当前 <span class=\"code\">{current}</span> · 启动约 30s 后也会跑一次",
+    cleanup_keep: "保留条数",
+    cleanup_keep_desc: "请求日志 / 调度日志 · 当前 <span class=\"code\">{req}</span> / <span class=\"code\">{sched}</span>",
+    keep_req_ph: "请求条数",
+    keep_sched_ph: "调度条数",
+    cleanup_stock: "当前库存",
+    cleanup_stock_desc: "请求 {req} · 调度 {sched} · 上次清理 {last}",
+    cleanup_never: "尚未执行",
+    cleaning: "清理中…",
+    cleanup_now: "立即清理",
+    toast_cleanup_on: "已开启日志自动清理",
+    toast_cleanup_off: "已关闭日志自动清理",
+    toast_cleanup_interval_set: "清理间隔已设为 {v}",
+    toast_keep_set: "保留条数：请求 {req} / 调度 {sched}",
+    keep_req_min: "请求保留条数至少 100",
+    keep_sched_min: "调度保留条数至少 100",
+    toast_cleaning: "正在清理…",
+    toast_cleanup_done: "清理完成：删除请求 {req} · 调度 {sched}",
+    runtime_title: "运行时",
+    rt_upstream: "默认上游（环境变量）",
+    rt_listen: "监听",
+    rt_retry: "单请求最大换 Key 次数",
+    rt_cooldown: "限流冷却",
+    rt_encryption: "Key 加密 at rest",
+    rt_async_logs: "异步日志",
+    rt_metrics: "Metrics /v1 限流",
+    rt_cors: "CORS / 私有端点",
+    rt_access_keys: "客户端访问密钥",
+    rt_access_keys_desc: "{n} 条 · 在「总览」页管理",
+    rt_credentials: "首次凭证文件",
+    env_title: "环境变量",
+    env_help_1: "<span class=\"code\">ADMIN_TOKEN</span> / <span class=\"code\">GATEWAY_TOKEN</span> 留空则首次自动生成（禁止 change-me-*）",
+    env_help_2: "<span class=\"code\">KEY_ENCRYPTION_SECRET</span> 落盘 AES-GCM；留空则首次自动生成（data/key_encryption.secret）",
+    env_help_3: "<span class=\"code\">CORS_ORIGINS</span> 空=关闭 · *=全部 · 逗号白名单",
+    env_help_4: "<span class=\"code\">ALLOW_PRIVATE_ENDPOINTS</span> 自定义端点 SSRF 放行",
+    env_help_5: "<span class=\"code\">GATEWAY_RATE_LIMIT_PER_MIN</span> 网关 per-IP 限流",
+    // about page
+    about_lead: "多端点、带优先级的 API Key 中转站。默认对接 NVIDIA Integrate API，也可接入任意 OpenAI 兼容上游。对客户端只暴露一个稳定入口，内部自动选 Key、换 Key、记日志。",
+    about_github: "GitHub 仓库",
+    about_core_title: "核心能力",
+    about_core_1: "<strong>OpenAI 兼容代理</strong>：/v1/* 转发，支持流式 SSE。",
+    about_core_2: "<strong>多 API 端点</strong>：系统预置 NVIDIA，可自定义任意 OpenAI 兼容 base URL。",
+    about_core_3: "<strong>Key 绑定端点</strong>：导入时选择端点；探测与调度按 Key 所属端点访问。",
+    about_core_4: "<strong>调度优先级</strong>：0–1000，数值越大越优先；同优先级内轮询。",
+    about_core_5: "<strong>自动切换</strong>：限流 / 失效 / 额度用尽时换 Key 重试。",
+    about_core_6: "<strong>探测</strong>：定时/手动校验，可自动禁用失效 Key。",
+    about_core_7: "<strong>请求日志 + 调度日志</strong>：完整追溯每次选 Key 与上游结果。",
+    about_core_8: "<strong>日志自动清理</strong>：可配置保留条数与间隔，防止数据库无限膨胀。",
+    about_core_9: "<strong>模型探测 + 映射</strong>：拉取上游 /models；客户端 model 可改写为上游 id。",
+    about_flow_title: "推荐工作流",
+    about_flow_1: "在「API 端点」确认或添加上游 base URL。",
+    about_flow_2: "「导入」粘贴 Key，选择端点与优先级。",
+    about_flow_3: "「探测」验证有效性，必要时开启自动禁用。",
+    about_flow_4: "客户端使用「总览」中的访问密钥 + <span class=\"code\">/v1</span> 调用（不是 Key列表里的上游 Key）。",
+    about_flow_5: "出问题看「日志」。",
+    about_code_comment: "访问密钥，见「总览」页",
+    about_sched_title: "调度规则",
+    about_sched_1: "仅选 enabled、端点 enabled、未冷却、非 invalid/exhausted 的 Key。",
+    about_sched_2: "排序：优先级 DESC → 状态健康度 → 成功率 → 轮询。",
+    about_sched_3: "单请求最多换 Key 次数由 <span class=\"code\">RETRY_MAX_KEY_SWITCHES</span> 控制（默认 5）。",
+    about_sched_4: "流式一旦写出响应头，不再中途换 Key。",
+    about_sec_title: "安全边界",
+    about_sec_1: "Key 明文存本地 SQLite，限制 <span class=\"code\">data/</span> 权限。",
+    about_sec_2: "列表与日志只展示 Key 前缀。",
+    about_sec_3: "生产务必修改默认 Token；建议内网或 TLS。",
+    about_sec_4: "自定义端点须为可信 OpenAI 兼容服务。",
   },
   en: {
     brand_sub: "openai · key pool",
@@ -121,6 +444,329 @@ const I18N = {
     logout: "Log out",
     refresh: "Refresh",
     source: "Source",
+    login_expired: "Session expired",
+    console: "Console",
+    topbar_meta: "{n} endpoints · OpenAI-compatible proxy",
+    // common actions / labels
+    copy: "Copy",
+    copied: "Copied",
+    show: "Show",
+    hide: "Hide",
+    dismiss: "Dismiss",
+    close: "Close",
+    create: "Create",
+    delete: "Delete",
+    deleted: "Deleted",
+    enable: "Enable",
+    disable: "Disable",
+    apply: "Apply",
+    all: "All",
+    export: "Export",
+    rotate: "Rotate",
+    probe: "Probe",
+    probing: "Probing…",
+    unlimited: "unlimited",
+    on_short: "on",
+    off_short: "off",
+    toast_refreshed: "Refreshed",
+    toast_exported: "Exported",
+    n_minutes: "{n} min",
+    n_hours: "{n} h",
+    n_days: "{n} d",
+    // dashboard
+    dash_pool_keys: "Pool keys",
+    dash_pool_keys_hint: "Upstream records",
+    dash_available: "Available",
+    dash_available_hint: "Enabled · not cooling",
+    dash_enabled: "Enabled",
+    dash_disabled_hint: "Disabled {n}",
+    dash_endpoints: "Endpoints",
+    dash_success: "Success",
+    dash_client_keys: "Client keys",
+    dash_total: "Total",
+    dash_total_hint: "Retained logs",
+    dash_input: "Input",
+    dash_output: "Output",
+    dash_overview: "Overview",
+    dash_overview_sub: "Last probe {time} · auto-disable {auto}",
+    dash_probe_all: "Probe all",
+    dash_import_keys: "Import",
+    dash_tokens_title: "Token usage",
+    dash_tokens_sub: "Parsed upstream usage only · stream injects include_usage by default",
+    th_reqs: "Reqs",
+    dash_no_usage: "No usage samples yet.",
+    // keys panel (dashboard)
+    keys_panel_title: "Keys",
+    keys_panel_sub: "Client access keys (/v1) and admin login token. Upstream provider keys stay under Key list.",
+    tab_access_keys: "Access keys",
+    tab_admin_token: "Admin token",
+    ak_new: "New access key",
+    ak_label_ph: "Label",
+    ak_custom_ph: "Custom secret (optional)",
+    ak_usage_html: "<span class=\"code\">Authorization: Bearer &lt;key&gt;</span> → <span class=\"code\">/v1</span>",
+    ak_empty: "No access keys",
+    ak_empty_hint: "Created on first run.",
+    ak_rpm_title: "RPM · 0=unlimited",
+    th_secret: "Secret",
+    th_label: "Label",
+    th_on: "On",
+    th_used: "Used",
+    admin_rotated_banner: "Admin token rotated — save now",
+    admin_token_title: "Admin login token",
+    admin_token_desc: "Used to open this console and call /admin/api. Prefix sk-admin-… · Rotating invalidates old sessions.",
+    admin_hidden: "Hidden — click Show",
+    admin_token_note: "Also stored in <span class=\"code\">data/credentials.txt</span> on first run. After rotate, update localStorage login yourself (auto-updated in this browser).",
+    toast_empty_token: "Empty token",
+    confirm_rotate: "Rotate admin token? Current sessions (this browser will auto-update) and old logins will stop working.",
+    toast_rotated: "Admin token rotated",
+    toast_ak_created: "Access key created",
+    toast_rpm_set: "RPM set to {v}",
+    confirm_del_ak: "Delete this access key?",
+    // keys page
+    keys_title: "API keys",
+    keys_sub: "{total} total · priority desc · {limit} per page · radar button runs a custom chat probe",
+    all_endpoints: "All endpoints",
+    filter_enabled_any: "Enabled?",
+    filter_enabled_only: "Enabled only",
+    filter_disabled_only: "Disabled only",
+    keys_search_ph: "Search prefix / label / endpoint…",
+    selected: "Selected",
+    clear_selection: "Clear selection",
+    prio_title: "Higher priority is scheduled first",
+    set_priority: "Set priority",
+    key_test_title: "Single-key chat probe",
+    th_priority: "Priority",
+    th_endpoint: "Endpoint",
+    th_status: "Status",
+    th_enabled: "Enabled",
+    th_success: "Success",
+    th_fail: "Fails",
+    th_last_used: "Last used",
+    th_error: "Error",
+    th_name: "Name",
+    prompt_priority: "Set priority (0-1000, higher first)",
+    invalid_number: "Invalid number",
+    toast_priority_set: "Priority set to {p}",
+    confirm_del_key: "Delete this key?",
+    key_not_on_page: "Key not on this page",
+    select_or_enter_model: "Select or enter a model",
+    toast_test_ok: "Probe ok · {ms}ms",
+    toast_test_fail: "Probe failed · {status}",
+    confirm_del_selected: "Delete {n} selected keys?",
+    toast_probing_n: "Probing {n}…",
+    toast_probe_result: "Done valid={valid} invalid={invalid} other={other}",
+    toast_batch_done: "{n} processed",
+    // key test modal
+    key_test_running: "Contacting upstream…",
+    key_test_reply: "Model reply",
+    key_test_error_label: "Error / detail",
+    key_test_raw: "Raw response",
+    key_test_model: "Probe model",
+    key_test_model_custom_ph: "or enter a custom model id",
+    key_test_message_label: "Message (user)",
+    key_test_send: "Send probe",
+    // import page
+    import_endpoint_label: "API endpoint (OpenAI-compatible)",
+    import_no_endpoint: "Add an endpoint first",
+    import_priority_label: "Priority (0–1000, higher first)",
+    import_label_label: "Optional label",
+    import_label_ph: "e.g. batch-nvidia-2026",
+    import_submit: "Import to pool",
+    import_count: "{n} lines to import",
+    help_title: "Notes",
+    import_help_1: "Pick the system NVIDIA endpoint or add custom ones under API Endpoints.",
+    import_help_2: "Only <strong>OpenAI-compatible</strong> upstreams (chat/completions, models, …).",
+    import_help_3: "A batch shares endpoint and priority; adjust per key later in Keys.",
+    import_help_4: "Higher priority keys are scheduled first; round-robin within a tier.",
+    import_help_5: "Duplicate keys are skipped and keep their state.",
+    paste_keys_first: "Paste keys first",
+    select_endpoint_first: "Select an endpoint",
+    toast_import_done: "Imported: {inserted} added, {skipped} skipped, {invalid} invalid · P{priority}",
+    // endpoints page
+    ep_list_title: "Configured endpoints",
+    ep_list_sub: "Bound at key import · probe and proxy follow each key's endpoint",
+    ep_empty: "No endpoints",
+    ep_system: "system built-in",
+    ep_add_title: "Add custom endpoint",
+    ep_name_ph: "e.g. OpenAI / self-hosted gateway",
+    ep_url_label: "Base URL (OpenAI-compatible, with /v1)",
+    ep_add_btn: "Add endpoint",
+    ep_add_note: "System built-in: <span class=\"code\">https://integrate.api.nvidia.com/v1</span>. Custom endpoints must speak the OpenAI-compatible protocol.",
+    base_url_required: "Base URL is required",
+    toast_ep_added: "Endpoint added",
+    confirm_del_ep: "Delete this endpoint? Remove its keys first.",
+    // models page
+    models_title: "Upstream model discovery",
+    models_sub: "GET /models per endpoint, cached · {n} shown",
+    models_filter_ph: "Filter model id",
+    models_refresh: "Refresh cache",
+    models_discover: "Discover models",
+    models_empty: "No cached models",
+    models_empty_desc: "Pick an endpoint and click Discover; it needs an enabled key on that endpoint",
+    th_discovered: "Discovered",
+    map_btn: "Map",
+    map_btn_title: "Create a mapping targeting this model",
+    map_global: "global",
+    maps_title: "Model mapping",
+    maps_sub: "Rewrites client model to the real upstream model before forwarding · endpoint rules beat global",
+    map_client_label: "Client model",
+    map_client_ph: "e.g. gpt-4o / claude-3 / * (fallback)",
+    map_target_label: "Upstream target model",
+    map_target_ph: "e.g. meta/llama-3.1-8b-instruct",
+    map_scope_label: "Scope",
+    map_note_label: "Note (optional)",
+    map_note_ph: "What is this for",
+    map_global_all: "Global (all endpoints)",
+    map_add_btn: "Add mapping",
+    map_import_summary: "Bulk import mappings (CSV)",
+    map_import_label: "client_model,target_model[,endpoint_id][,note] one per line (* as client_model = fallback)",
+    map_import_btn: "Bulk import",
+    map_note_html: "Resolution order: endpoint exact → global exact → endpoint <span class=\"code\">*</span> → global <span class=\"code\">*</span> → pass through. <span class=\"code\">*</span> is a catch-all (not a prefix wildcard) and never appears in <span class=\"code\">GET /v1/models</span>. Request logs keep the original client model and mapped_model; schedule logs mark rewrites as <span class=\"code\">model A → B</span>.",
+    th_client: "Client",
+    th_target: "Target",
+    th_scope: "Scope",
+    th_note: "Note",
+    maps_empty: "No mappings",
+    toast_discovering: "Discovering upstream models…",
+    toast_discover_done: "Discovered {ok}/{total} endpoints",
+    toast_discover_partial: "Done {ok}/{total} · {err}",
+    toast_map_from: "Target filled — now enter the client model",
+    map_fields_required: "Client and target model are required",
+    toast_map_added: "Mapping added",
+    paste_csv_first: "Paste CSV lines first",
+    toast_map_import_done: "Imported: {inserted} added · {updated} updated · {invalid} invalid",
+    confirm_del_map: "Delete this mapping?",
+    // chat page
+    chat_empty_title: "Try the gateway live",
+    chat_empty_sub: "Gateway mode uses a client access key through full /v1 scheduling. Upstream mode pins one pool key.",
+    chat_role_assistant: "Assistant",
+    chat_role_you: "You",
+    chat_session: "Session",
+    chat_session_sub: "Same path as real /v1 clients in gateway mode",
+    chat_mode: "Mode",
+    chat_mode_gateway: "Gateway (access key)",
+    chat_mode_upstream: "Upstream pool key",
+    chat_access_key: "Access key",
+    chat_select: "— select —",
+    chat_no_access_keys: "No access keys",
+    chat_upstream_key: "Upstream key",
+    chat_no_upstream_keys: "Load keys… open Keys page once if empty",
+    chat_model: "Model",
+    chat_stream: "Stream (SSE)",
+    chat_stream_gateway_only: "— gateway only",
+    chat_system_label: "System prompt (optional)",
+    chat_clear: "Clear chat",
+    chat_conversation: "Conversation",
+    chat_messages: "messages",
+    chat_generating: " · generating…",
+    chat_input_ph: "Message… (Enter send, Shift+Enter newline)",
+    chat_stop: "Stop",
+    chat_send: "Send",
+    chat_enter_message: "Enter a message",
+    chat_select_model: "Select a model",
+    chat_select_ak: "Select an access key",
+    chat_select_uk: "Select an upstream key",
+    chat_empty_response: "(empty response)",
+    chat_stopped: "Stopped",
+    // probe page
+    probe_title: "Key probe",
+    probe_sub: "Sends a minimal chat/completions (max_tokens=1) per key to verify auth; /models is not used (NVIDIA returns 200 even for bad keys)",
+    probe_scheduled: "Scheduled probe",
+    probe_scheduled_desc: "Scans enabled keys at the interval below (smart mode may skip recently valid ones)",
+    probe_smart: "Smart probe",
+    probe_smart_desc: "Scheduled runs prioritize problem keys; recently valid ones can be skipped to save quota. Manual full probe still scans all",
+    probe_interval: "Probe interval",
+    probe_interval_desc: "Current <span class=\"code\">{current}</span> · range 1m–365d",
+    probe_interval_warn: "with intervals ≥7d dead keys may stay in the pool for a long time",
+    probe_custom_ph: "e.g. 45m / 7d",
+    probe_apply_custom: "Apply custom",
+    probe_auto_disable: "Auto-disable dead keys",
+    probe_auto_disable_desc: "Sets enabled=false on invalid / exhausted",
+    probe_all_now: "Full probe now",
+    probe_all_now_desc: "Probes all enabled keys concurrently",
+    probe_start: "Start probe",
+    toast_probe_on: "Scheduled probe enabled",
+    toast_probe_off: "Scheduled probe disabled",
+    toast_smart_on: "Smart probe enabled",
+    toast_smart_off: "Smart probe disabled (scheduled full scans)",
+    toast_autodisable_on: "Auto-disable enabled",
+    toast_autodisable_off: "Auto-disable disabled",
+    interval_required: "Enter an interval, e.g. 45m, 2h or 7d",
+    toast_interval_set: "Probe interval set to {v}",
+    toast_probe_all_started: "Full probe started…",
+    toast_probe_all_done: "Probe done: valid {valid} / invalid {invalid} / other {other}",
+    // settings page
+    cleanup_title: "Log auto-cleanup",
+    cleanup_sub: "Caps request_logs / schedule_logs rows to keep SQLite from growing forever",
+    cleanup_enable: "Enable auto-cleanup",
+    cleanup_enable_desc: "Deletes logs beyond the retention counts on an interval (on by default)",
+    cleanup_interval: "Cleanup interval",
+    cleanup_interval_desc: "Current <span class=\"code\">{current}</span> · also runs ~30s after startup",
+    cleanup_keep: "Retention",
+    cleanup_keep_desc: "Request / schedule logs · current <span class=\"code\">{req}</span> / <span class=\"code\">{sched}</span>",
+    keep_req_ph: "request rows",
+    keep_sched_ph: "schedule rows",
+    cleanup_stock: "Current rows",
+    cleanup_stock_desc: "Requests {req} · schedule {sched} · last cleanup {last}",
+    cleanup_never: "not yet run",
+    cleaning: "Cleaning…",
+    cleanup_now: "Clean now",
+    toast_cleanup_on: "Log auto-cleanup enabled",
+    toast_cleanup_off: "Log auto-cleanup disabled",
+    toast_cleanup_interval_set: "Cleanup interval set to {v}",
+    toast_keep_set: "Retention: requests {req} / schedule {sched}",
+    keep_req_min: "Request retention must be ≥ 100",
+    keep_sched_min: "Schedule retention must be ≥ 100",
+    toast_cleaning: "Cleaning…",
+    toast_cleanup_done: "Cleanup done: {req} request · {sched} schedule rows deleted",
+    runtime_title: "Runtime",
+    rt_upstream: "Default upstream (env)",
+    rt_listen: "Listen",
+    rt_retry: "Max key switches per request",
+    rt_cooldown: "Rate-limit cooldown",
+    rt_encryption: "Key encryption at rest",
+    rt_async_logs: "Async logs",
+    rt_metrics: "Metrics · /v1 rate limit",
+    rt_cors: "CORS / private endpoints",
+    rt_access_keys: "Client access keys",
+    rt_access_keys_desc: "{n} · managed on Dashboard",
+    rt_credentials: "First-run credentials file",
+    env_title: "Environment variables",
+    env_help_1: "<span class=\"code\">ADMIN_TOKEN</span> / <span class=\"code\">GATEWAY_TOKEN</span> auto-generated on first run when empty (change-me-* rejected)",
+    env_help_2: "<span class=\"code\">KEY_ENCRYPTION_SECRET</span> AES-GCM at rest; auto-generated on first run when empty (data/key_encryption.secret)",
+    env_help_3: "<span class=\"code\">CORS_ORIGINS</span> empty=off · *=all · comma allowlist",
+    env_help_4: "<span class=\"code\">ALLOW_PRIVATE_ENDPOINTS</span> allow private custom endpoints (SSRF)",
+    env_help_5: "<span class=\"code\">GATEWAY_RATE_LIMIT_PER_MIN</span> gateway per-IP rate limit",
+    // about page
+    about_lead: "A multi-endpoint, priority-aware API key relay. Defaults to the NVIDIA Integrate API and works with any OpenAI-compatible upstream. Clients see one stable entry point while it picks keys, switches keys and logs everything internally.",
+    about_github: "GitHub repo",
+    about_core_title: "Core features",
+    about_core_1: "<strong>OpenAI-compatible proxy</strong>: forwards /v1/* with streaming SSE.",
+    about_core_2: "<strong>Multiple endpoints</strong>: NVIDIA built in, any OpenAI-compatible base URL as custom.",
+    about_core_3: "<strong>Keys bound to endpoints</strong>: chosen at import; probe and scheduling follow the key's endpoint.",
+    about_core_4: "<strong>Priority scheduling</strong>: 0–1000, higher first; round-robin within a tier.",
+    about_core_5: "<strong>Auto failover</strong>: retries with another key on rate limit / invalid / exhausted.",
+    about_core_6: "<strong>Probing</strong>: scheduled/manual checks, optional auto-disable of dead keys.",
+    about_core_7: "<strong>Request + schedule logs</strong>: full trace of every key pick and upstream result.",
+    about_core_8: "<strong>Log auto-cleanup</strong>: configurable retention and interval to bound the database.",
+    about_core_9: "<strong>Model discovery + mapping</strong>: pulls upstream /models; client models can be rewritten to upstream ids.",
+    about_flow_title: "Suggested workflow",
+    about_flow_1: "Confirm or add upstream base URLs under API Endpoints.",
+    about_flow_2: "Paste keys in Import and pick endpoint + priority.",
+    about_flow_3: "Probe to validate, enable auto-disable if needed.",
+    about_flow_4: "Clients call <span class=\"code\">/v1</span> with an access key from Dashboard (not the upstream keys in Keys).",
+    about_flow_5: "Check Logs when something breaks.",
+    about_code_comment: "access key — see Dashboard",
+    about_sched_title: "Scheduling rules",
+    about_sched_1: "Only picks keys that are enabled, on enabled endpoints, not cooling, not invalid/exhausted.",
+    about_sched_2: "Order: priority DESC → status health → success rate → round-robin.",
+    about_sched_3: "Max key switches per request is controlled by <span class=\"code\">RETRY_MAX_KEY_SWITCHES</span> (default 5).",
+    about_sched_4: "Once streaming headers are sent, keys are never switched mid-response.",
+    about_sec_title: "Security notes",
+    about_sec_1: "Keys live in local SQLite; restrict <span class=\"code\">data/</span> permissions.",
+    about_sec_2: "Lists and logs only show key prefixes.",
+    about_sec_3: "Change default tokens in production; prefer private networks or TLS.",
+    about_sec_4: "Custom endpoints must be trusted OpenAI-compatible services.",
   },
 };
 
@@ -131,9 +777,15 @@ function getLang() {
 
 let lang = getLang();
 
-function t(key) {
+function t(key, params) {
   const pack = I18N[lang] || I18N.zh;
-  return pack[key] || I18N.zh[key] || key;
+  let s = pack[key] || I18N.zh[key] || key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      s = s.split(`{${k}}`).join(String(v));
+    }
+  }
+  return s;
 }
 
 function setLang(next) {
@@ -233,6 +885,15 @@ async function api(path, opts = {}) {
     const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
     err.status = res.status;
     err.data = data;
+    if (res.status === 401 && !opts.noAuthRedirect) {
+      // Central session-expiry handling: drop the stale token and show login.
+      // The login form itself calls api() with noAuthRedirect so bad tokens
+      // surface as a message instead of re-rendering the login screen.
+      state.token = "";
+      localStorage.removeItem(TOKEN_KEY);
+      err.message = t("login_expired");
+      renderLogin();
+    }
     throw err;
   }
   return data;
@@ -262,13 +923,12 @@ function escapeAttr(s) {
   return escapeHtml(s).replace(/'/g, "&#39;");
 }
 
-function normalizeInterval(s) {
-  if (!s) return "30m";
+// Parse a Go-style duration plus day unit (e.g. 7d, 365d, 1d12h, 8760h) to milliseconds.
+function durationToMs(s) {
   let ms = 0;
-  // Support Go durations plus day unit (e.g. 7d, 365d, 1d12h, 8760h).
   const re = /(\d+(?:\.\d+)?)(d|h|m|s)/gi;
   let m;
-  const str = String(s);
+  const str = String(s || "");
   while ((m = re.exec(str))) {
     const n = Number(m[1]);
     const u = m[2].toLowerCase();
@@ -277,6 +937,12 @@ function normalizeInterval(s) {
     else if (u === "m") ms += n * 60000;
     else if (u === "s") ms += n * 1000;
   }
+  return ms;
+}
+
+function normalizeInterval(s) {
+  if (!s) return "30m";
+  const ms = durationToMs(s);
   if (ms <= 0) return "30m";
   const mins = Math.round(ms / 60000);
   if (mins % (60 * 24) === 0 && mins >= 60 * 24) return `${mins / (60 * 24)}d`;
@@ -328,8 +994,8 @@ function githubLink(className = "", label = "") {
 }
 
 function badge(status) {
-  const s = status || "unknown";
-  return `<span class="badge badge-${s}">${s.replace("_", " ")}</span>`;
+  const s = String(status || "unknown");
+  return `<span class="badge badge-${escapeAttr(s)}">${escapeHtml(s.replace("_", " "))}</span>`;
 }
 
 function actionBadge(action) {
@@ -359,7 +1025,7 @@ function renderLogin() {
         <div class="toolbar" style="justify-content:flex-end;margin-bottom:8px">
           <div class="seg" id="login-lang">
             <button type="button" data-lang="zh" class="${lang === "zh" ? "active" : ""}">中文</button>
-            <button type="button" data-lang="en" class="${lang === "en" ? "active" : ""}">EN</button>
+            <button type="button" data-lang="en" class="${lang === "zh" ? "" : "active"}">EN</button>
           </div>
         </div>
         <h1>${t("login_title")}</h1>
@@ -386,7 +1052,7 @@ function renderLogin() {
     if (!token) return;
     state.token = token;
     try {
-      await api("/admin/api/health");
+      await api("/admin/api/health", { noAuthRedirect: true });
       localStorage.setItem(TOKEN_KEY, token);
       toast(t("login_ok"));
       bootApp();
@@ -436,7 +1102,7 @@ function shell(title, bodyHTML) {
           <div class="brand-mark">${icon("logo")}</div>
           <div class="brand-text">
             <div class="brand-name">somanyapikeys</div>
-            <div class="brand-sub">openai · key pool</div>
+            <div class="brand-sub">${t("brand_sub")}</div>
           </div>
         </div>
         <nav class="nav">
@@ -448,7 +1114,7 @@ function shell(title, bodyHTML) {
         <div class="sidebar-foot">
           <div class="seg seg-lang" id="lang-seg" title="${t("lang")}">
             <button type="button" data-lang="zh" class="${lang === "zh" ? "active" : ""}">中</button>
-            <button type="button" data-lang="en" class="${lang === "en" ? "active" : ""}">EN</button>
+            <button type="button" data-lang="en" class="${lang === "zh" ? "" : "active"}">EN</button>
           </div>
           <div class="pill-status">
             <span class="dot ${state.stats && state.stats.available > 0 ? "ok" : "warn"}"></span>
@@ -465,12 +1131,12 @@ function shell(title, bodyHTML) {
         <header class="topbar">
           <div>
             <div class="topbar-title">${title}</div>
-            <div class="topbar-meta">${state.endpoints?.length || 0} 端点 · OpenAI 兼容代理</div>
+            <div class="topbar-meta">${t("topbar_meta", { n: state.endpoints?.length || 0 })}</div>
           </div>
           <div class="topbar-actions">
             ${githubLink("icon-btn github-link-top", "")}
-            <button class="btn btn-ghost btn-sm" id="btn-refresh" title="刷新">${icon("refresh")} 刷新</button>
-            <button class="btn btn-ghost btn-sm" id="btn-logout" title="退出">${icon("logout")}</button>
+            <button class="btn btn-ghost btn-sm" id="btn-refresh" title="${t("refresh")}">${icon("refresh")} ${t("refresh")}</button>
+            <button class="btn btn-ghost btn-sm" id="btn-logout" title="${t("logout")}">${icon("logout")}</button>
           </div>
         </header>
         <div class="content" id="content">${bodyHTML}</div>
@@ -521,18 +1187,18 @@ function bindShell() {
 function pageDashboard() {
   const s = state.stats || {};
   const cards = [
-    { label: lang === "en" ? "Pool keys" : "池 Key", value: s.total, hint: lang === "en" ? "Upstream records" : "上游池记录", accent: "var(--info)" },
-    { label: lang === "en" ? "Available" : "可用", value: s.available, hint: lang === "en" ? "Enabled · not cooling" : "启用且未冷却", accent: "var(--accent)" },
-    { label: lang === "en" ? "Enabled" : "启用中", value: s.enabled, hint: `${lang === "en" ? "Disabled" : "禁用"} ${fmtNum(s.disabled)}`, accent: "var(--info)" },
-    { label: lang === "en" ? "Endpoints" : "端点", value: s.endpoints, hint: "OpenAI compatible", accent: "var(--purple)" },
-    { label: lang === "en" ? "Success" : "成功调用", value: s.success_total, hint: "success_count Σ", accent: "var(--accent)" },
-    { label: lang === "en" ? "Client keys" : "访问密钥", value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "/v1 api_key", accent: "var(--purple)" },
+    { label: t("dash_pool_keys"), value: s.total, hint: t("dash_pool_keys_hint"), accent: "var(--info)" },
+    { label: t("dash_available"), value: s.available, hint: t("dash_available_hint"), accent: "var(--accent)" },
+    { label: t("dash_enabled"), value: s.enabled, hint: t("dash_disabled_hint", { n: fmtNum(s.disabled) }), accent: "var(--info)" },
+    { label: t("dash_endpoints"), value: s.endpoints, hint: "OpenAI compatible", accent: "var(--purple)" },
+    { label: t("dash_success"), value: s.success_total, hint: "success_count Σ", accent: "var(--accent)" },
+    { label: t("dash_client_keys"), value: state.accessTotal ?? s.access_keys_count ?? 0, hint: "/v1 api_key", accent: "var(--purple)" },
   ];
   const tokenCards = [
     {
-      label: lang === "en" ? "Total" : "总计",
+      label: t("dash_total"),
       value: s.total_tokens,
-      hint: lang === "en" ? "Retained logs" : "保留日志内",
+      hint: t("dash_total_hint"),
       accent: "var(--accent)",
     },
     {
@@ -550,13 +1216,13 @@ function pageDashboard() {
     {
       label: "Prompt",
       value: s.prompt_tokens,
-      hint: lang === "en" ? "Input" : "输入",
+      hint: t("dash_input"),
       accent: "var(--info)",
     },
     {
       label: "Completion",
       value: s.completion_tokens,
-      hint: lang === "en" ? "Output" : "输出",
+      hint: t("dash_output"),
       accent: "var(--purple)",
     },
   ];
@@ -576,14 +1242,15 @@ function pageDashboard() {
       <section class="dash-section">
         <div class="dash-section-head">
           <div>
-            <div class="dash-section-title">${lang === "en" ? "Overview" : "概览"}</div>
-            <div class="dash-section-sub">${lang === "en"
-              ? `Last probe ${fmtTime(s.last_probe_at)} · auto-disable ${s.probe_auto_disable ? "on" : "off"}`
-              : `最近探测 ${fmtTime(s.last_probe_at)} · 自动禁用失效 ${s.probe_auto_disable ? "开" : "关"}`}</div>
+            <div class="dash-section-title">${t("dash_overview")}</div>
+            <div class="dash-section-sub">${t("dash_overview_sub", {
+              time: fmtTime(s.last_probe_at),
+              auto: s.probe_auto_disable ? t("on_short") : t("off_short"),
+            })}</div>
           </div>
           <div class="toolbar">
-            <button class="btn btn-secondary btn-sm" id="dash-probe">${icon("play")} ${lang === "en" ? "Probe all" : "立即全量探测"}</button>
-            <button class="btn btn-secondary btn-sm" id="dash-import-go">${icon("import")} ${lang === "en" ? "Import" : "导入 Key"}</button>
+            <button class="btn btn-secondary btn-sm" id="dash-probe">${icon("play")} ${t("dash_probe_all")}</button>
+            <button class="btn btn-secondary btn-sm" id="dash-import-go">${icon("import")} ${t("dash_import_keys")}</button>
           </div>
         </div>
         <div class="stats-grid stats-grid-5">
@@ -604,10 +1271,8 @@ function pageDashboard() {
         <section class="panel dash-panel">
           <div class="panel-head">
             <div>
-              <div class="panel-title">${lang === "en" ? "Token usage" : "Tokens"}</div>
-              <div class="panel-sub">${lang === "en"
-                ? "Parsed upstream usage only · stream injects include_usage by default"
-                : "仅解析到 usage 的请求 · 流式默认注入 include_usage"}</div>
+              <div class="panel-title">${t("dash_tokens_title")}</div>
+              <div class="panel-sub">${t("dash_tokens_sub")}</div>
             </div>
           </div>
           <div class="panel-body">
@@ -628,12 +1293,12 @@ function pageDashboard() {
                 ? `<div class="table-wrap" style="max-height:200px;min-height:0">
               <table class="keys">
                 <thead><tr>
-                  <th>Model</th><th>Tokens</th><th>P / C</th><th>${lang === "en" ? "Reqs" : "请求"}</th>
+                  <th>Model</th><th>Tokens</th><th>P / C</th><th>${t("th_reqs")}</th>
                 </tr></thead>
                 <tbody>${topRows}</tbody>
               </table>
             </div>`
-                : `<p class="muted" style="font-size:12px;margin:0">${lang === "en" ? "No usage samples yet." : "暂无 usage 样本。"}</p>`
+                : `<p class="muted" style="font-size:12px;margin:0">${t("dash_no_usage")}</p>`
             }
           </div>
         </section>
@@ -647,7 +1312,7 @@ function pageKeys() {
   const f = state.filter;
   const selCount = state.selected.size;
   const epOptions = [
-    `<option value="">全部端点</option>`,
+    `<option value="">${t("all_endpoints")}</option>`,
     ...state.endpoints.map(
       (e) =>
         `<option value="${e.id}" ${String(f.endpoint_id) === String(e.id) ? "selected" : ""}>${escapeHtml(e.name)}</option>`
@@ -661,12 +1326,12 @@ function pageKeys() {
         <td><input type="checkbox" class="check row-check" data-id="${k.id}" ${selected ? "checked" : ""} /></td>
         <td class="mono muted">#${k.id}</td>
         <td><span class="key-prefix">${escapeHtml(k.key_prefix)}</span></td>
-        <td class="mono" title="优先级越高越先调度"><strong>${k.priority ?? 100}</strong></td>
+        <td class="mono" title="${escapeAttr(t("prio_title"))}"><strong>${k.priority ?? 100}</strong></td>
         <td class="muted" title="${escapeAttr(k.endpoint_url || "")}">${escapeHtml(k.endpoint_name || shortURL(k.endpoint_url))}</td>
         <td class="muted">${escapeHtml(k.label || "—")}</td>
         <td>${badge(k.status)}</td>
         <td>
-          <button class="toggle ${k.enabled ? "on" : ""}" data-toggle="${k.id}" title="${k.enabled ? "禁用" : "启用"}" aria-label="toggle"></button>
+          <button class="toggle ${k.enabled ? "on" : ""}" data-toggle="${k.id}" title="${k.enabled ? t("disable") : t("enable")}" aria-label="toggle"></button>
         </td>
         <td class="mono">${fmtNum(k.success_count)}</td>
         <td class="mono">${fmtNum(k.fail_count)}</td>
@@ -674,9 +1339,9 @@ function pageKeys() {
         <td class="err-cell" title="${escapeAttr(k.last_error || "")}">${escapeHtml(k.last_error || "—")}</td>
         <td>
           <div class="row-actions">
-            <button class="icon-btn" data-prio="${k.id}" title="改优先级">P</button>
-            <button class="icon-btn" data-key-test="${k.id}" title="单 Key 对话探测">${icon("radar")}</button>
-            <button class="icon-btn danger" data-del="${k.id}" title="删除">${icon("trash")}</button>
+            <button class="icon-btn" data-prio="${k.id}" title="${escapeAttr(t("set_priority"))}">P</button>
+            <button class="icon-btn" data-key-test="${k.id}" title="${escapeAttr(t("key_test_title"))}">${icon("radar")}</button>
+            <button class="icon-btn danger" data-del="${k.id}" title="${escapeAttr(t("delete"))}">${icon("trash")}</button>
           </div>
         </td>
       </tr>`;
@@ -691,35 +1356,35 @@ function pageKeys() {
     <div class="panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title">API Key 列表</div>
-          <div class="panel-sub">共 ${fmtNum(state.total)} 条 · 按优先级降序 · 单页 ${state.limit} · 雷达按钮可自定义模型/对话探测</div>
+          <div class="panel-title">${t("keys_title")}</div>
+          <div class="panel-sub">${t("keys_sub", { total: fmtNum(state.total), limit: state.limit })}</div>
         </div>
         <div class="toolbar">
           <div class="seg" id="status-seg">
             ${["all", "valid", "unknown", "rate_limited", "exhausted", "invalid", "error"]
               .map(
                 (s) =>
-                  `<button data-status="${s}" class="${f.status === s ? "active" : ""}">${s === "all" ? "全部" : s.replace("_", " ")}</button>`
+                  `<button data-status="${s}" class="${f.status === s ? "active" : ""}">${s === "all" ? t("all") : s.replace("_", " ")}</button>`
               )
               .join("")}
           </div>
           <select class="select input-sm" id="ep-filter" style="width:auto;max-width:180px">${epOptions}</select>
           <select class="select input-sm" id="enabled-filter" style="width:auto">
-            <option value="" ${f.enabled === "" ? "selected" : ""}>启用状态</option>
-            <option value="true" ${f.enabled === "true" ? "selected" : ""}>仅启用</option>
-            <option value="false" ${f.enabled === "false" ? "selected" : ""}>仅禁用</option>
+            <option value="" ${f.enabled === "" ? "selected" : ""}>${t("filter_enabled_any")}</option>
+            <option value="true" ${f.enabled === "true" ? "selected" : ""}>${t("filter_enabled_only")}</option>
+            <option value="false" ${f.enabled === "false" ? "selected" : ""}>${t("filter_disabled_only")}</option>
           </select>
-          <input class="input input-sm grow" id="key-q" placeholder="搜索 prefix / label / 端点…" value="${escapeAttr(f.q)}" />
-          <button class="btn btn-secondary btn-sm" id="btn-export">${icon("download")} 导出</button>
+          <input class="input input-sm grow" id="key-q" placeholder="${escapeAttr(t("keys_search_ph"))}" value="${escapeAttr(f.q)}" />
+          <button class="btn btn-secondary btn-sm" id="btn-export">${icon("download")} ${t("export")}</button>
         </div>
       </div>
       <div class="selection-bar ${selCount ? "" : "hidden"}" id="sel-bar">
-        已选 <strong>${selCount}</strong>
-        <button class="btn btn-secondary btn-sm" data-batch="enable">启用</button>
-        <button class="btn btn-secondary btn-sm" data-batch="disable">禁用</button>
-        <button class="btn btn-secondary btn-sm" data-batch="probe">探测</button>
-        <button class="btn btn-danger btn-sm" data-batch="delete">删除</button>
-        <button class="btn btn-ghost btn-sm" id="sel-clear">清除选择</button>
+        ${t("selected")} <strong>${selCount}</strong>
+        <button class="btn btn-secondary btn-sm" data-batch="enable">${t("enable")}</button>
+        <button class="btn btn-secondary btn-sm" data-batch="disable">${t("disable")}</button>
+        <button class="btn btn-secondary btn-sm" data-batch="probe">${t("probe")}</button>
+        <button class="btn btn-danger btn-sm" data-batch="delete">${t("delete")}</button>
+        <button class="btn btn-ghost btn-sm" id="sel-clear">${t("clear_selection")}</button>
       </div>
       <div class="table-wrap">
         ${
@@ -731,15 +1396,15 @@ function pageKeys() {
               <th><input type="checkbox" class="check" id="check-all" /></th>
               <th>ID</th>
               <th>Key</th>
-              <th>优先级</th>
-              <th>端点</th>
+              <th>${t("th_priority")}</th>
+              <th>${t("th_endpoint")}</th>
               <th>Label</th>
-              <th>状态</th>
-              <th>启用</th>
-              <th>成功</th>
-              <th>失败</th>
-              <th>最近使用</th>
-              <th>错误</th>
+              <th>${t("th_status")}</th>
+              <th>${t("th_enabled")}</th>
+              <th>${t("th_success")}</th>
+              <th>${t("th_fail")}</th>
+              <th>${t("th_last_used")}</th>
+              <th>${t("th_error")}</th>
               <th></th>
             </tr>
           </thead>
@@ -750,8 +1415,8 @@ function pageKeys() {
       <div class="pager">
         <span>${from}–${to} / ${fmtNum(state.total)}</span>
         <div class="pager-btns">
-          <button class="btn btn-secondary btn-sm" id="page-prev" ${state.offset <= 0 ? "disabled" : ""}>上一页</button>
-          <button class="btn btn-secondary btn-sm" id="page-next" ${state.offset + state.limit >= state.total ? "disabled" : ""}>下一页</button>
+          <button class="btn btn-secondary btn-sm" id="page-prev" ${state.offset <= 0 ? "disabled" : ""}>${t("prev")}</button>
+          <button class="btn btn-secondary btn-sm" id="page-next" ${state.offset + state.limit >= state.total ? "disabled" : ""}>${t("next")}</button>
         </div>
       </div>
     </div>`;
@@ -775,21 +1440,21 @@ function defaultProbeModels() {
 }
 
 function keyTestModalHTML() {
-  const t = state.keyTest;
-  if (!t) return "";
+  const kt = state.keyTest;
+  if (!kt) return "";
   const models = defaultProbeModels();
   // prefer models for this key's endpoint when discovered list is filtered
   const epModels = (state.discoveredModels || [])
-    .filter((m) => !t.endpointId || String(m.endpoint_id) === String(t.endpointId))
+    .filter((m) => !kt.endpointId || String(m.endpoint_id) === String(kt.endpointId))
     .map((m) => m.model_id);
-  const options = [...new Set([...(epModels.length ? epModels : []), ...models, t.model].filter(Boolean))];
+  const options = [...new Set([...(epModels.length ? epModels : []), ...models, kt.model].filter(Boolean))];
   const modelOpts = options
-    .map((id) => `<option value="${escapeAttr(id)}" ${id === t.model ? "selected" : ""}>${escapeHtml(id)}</option>`)
+    .map((id) => `<option value="${escapeAttr(id)}" ${id === kt.model ? "selected" : ""}>${escapeHtml(id)}</option>`)
     .join("");
-  const res = t.result;
+  const res = kt.result;
   let resultHTML = "";
-  if (t.running) {
-    resultHTML = `<div class="key-test-result running">请求上游中…</div>`;
+  if (kt.running) {
+    resultHTML = `<div class="key-test-result running">${t("key_test_running")}</div>`;
   } else if (res) {
     const okCls = res.ok ? "ok" : "err";
     resultHTML = `
@@ -802,17 +1467,17 @@ function keyTestModalHTML() {
         </div>
         ${
           res.content
-            ? `<div class="key-test-content"><div class="key-test-label">模型回复</div><pre>${escapeHtml(res.content)}</pre></div>`
+            ? `<div class="key-test-content"><div class="key-test-label">${t("key_test_reply")}</div><pre>${escapeHtml(res.content)}</pre></div>`
             : ""
         }
         ${
           res.error_message
-            ? `<div class="key-test-content"><div class="key-test-label">错误 / 说明</div><pre class="err-text">${escapeHtml(res.error_message)}</pre></div>`
+            ? `<div class="key-test-content"><div class="key-test-label">${t("key_test_error_label")}</div><pre class="err-text">${escapeHtml(res.error_message)}</pre></div>`
             : ""
         }
         ${
           res.response_body
-            ? `<details class="key-test-raw"><summary>原始响应</summary><pre>${escapeHtml(res.response_body)}</pre></details>`
+            ? `<details class="key-test-raw"><summary>${t("key_test_raw")}</summary><pre>${escapeHtml(res.response_body)}</pre></details>`
             : ""
         }
       </div>`;
@@ -822,31 +1487,31 @@ function keyTestModalHTML() {
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="key-test-title">
         <div class="modal-head">
           <div>
-            <div class="modal-title" id="key-test-title">单 Key 对话探测</div>
-            <div class="modal-sub mono">#${t.keyId} ${escapeHtml(t.keyPrefix || "")} · ${escapeHtml(t.endpointName || "—")}</div>
+            <div class="modal-title" id="key-test-title">${t("key_test_title")}</div>
+            <div class="modal-sub mono">#${kt.keyId} ${escapeHtml(kt.keyPrefix || "")} · ${escapeHtml(kt.endpointName || "—")}</div>
           </div>
-          <button class="icon-btn" id="key-test-close" title="关闭">✕</button>
+          <button class="icon-btn" id="key-test-close" title="${escapeAttr(t("close"))}">✕</button>
         </div>
         <div class="modal-body">
           <div class="field" style="margin-bottom:12px">
-            <label>探测模型</label>
+            <label>${t("key_test_model")}</label>
             <select class="select mono" id="key-test-model">${modelOpts}</select>
-            <input class="input mono input-sm" id="key-test-model-custom" style="margin-top:8px" placeholder="或输入自定义 model id" value="" />
+            <input class="input mono input-sm" id="key-test-model-custom" style="margin-top:8px" placeholder="${escapeAttr(t("key_test_model_custom_ph"))}" value="" />
           </div>
           <div class="field" style="margin-bottom:12px">
-            <label>对话内容（user）</label>
-            <textarea class="textarea" id="key-test-message" rows="3" placeholder="ping">${escapeHtml(t.message || "ping")}</textarea>
+            <label>${t("key_test_message_label")}</label>
+            <textarea class="textarea" id="key-test-message" rows="3" placeholder="ping">${escapeHtml(kt.message || "ping")}</textarea>
           </div>
           <div class="field" style="margin-bottom:12px">
             <label>max_tokens</label>
-            <input class="input input-sm" id="key-test-max-tokens" type="number" min="1" max="2048" value="${t.maxTokens || 64}" style="width:120px" />
+            <input class="input input-sm" id="key-test-max-tokens" type="number" min="1" max="2048" value="${kt.maxTokens || 64}" style="width:120px" />
           </div>
           ${resultHTML}
         </div>
         <div class="modal-foot">
-          <button class="btn btn-secondary" id="key-test-close-2">关闭</button>
-          <button class="btn btn-primary" id="key-test-run" ${t.running ? "disabled" : ""}>
-            ${icon("radar")} ${t.running ? "探测中…" : "发送探测"}
+          <button class="btn btn-secondary" id="key-test-close-2">${t("close")}</button>
+          <button class="btn btn-primary" id="key-test-run" ${kt.running ? "disabled" : ""}>
+            ${icon("radar")} ${kt.running ? t("probing") : t("key_test_send")}
           </button>
         </div>
       </div>
@@ -904,37 +1569,37 @@ function pageImport() {
         <div class="panel-body">
           <div class="settings-grid" style="margin-bottom:12px">
             <div class="field">
-              <label>API 端点（OpenAI 兼容）</label>
-              <select class="select" id="import-endpoint">${epOpts || `<option value="">请先添加端点</option>`}</select>
+              <label>${t("import_endpoint_label")}</label>
+              <select class="select" id="import-endpoint">${epOpts || `<option value="">${t("import_no_endpoint")}</option>`}</select>
             </div>
             <div class="field">
-              <label>调度优先级（0–1000，越大越优先）</label>
+              <label>${t("import_priority_label")}</label>
               <input class="input" id="import-priority" type="number" min="0" max="1000" value="100" />
             </div>
           </div>
           <div class="field" style="margin-bottom:12px">
-            <label>可选 Label</label>
-            <input class="input" id="import-label" placeholder="例如 batch-nvidia-2026" />
+            <label>${t("import_label_label")}</label>
+            <input class="input" id="import-label" placeholder="${escapeAttr(t("import_label_ph"))}" />
           </div>
           <div class="field">
             <label>API Keys</label>
             <textarea class="textarea" id="import-keys" placeholder="nvapi-xxxxxxxx&#10;sk-xxxxxxxx&#10;..."></textarea>
           </div>
           <div class="toolbar" style="margin-top:14px">
-            <button class="btn btn-primary" id="btn-import">${icon("import")} 导入到池</button>
+            <button class="btn btn-primary" id="btn-import">${icon("import")} ${t("import_submit")}</button>
             <span class="muted" id="import-count" style="font-family:var(--font-mono);font-size:12px"></span>
           </div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">说明</div></div>
+        <div class="panel-head"><div class="panel-title">${t("help_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li>端点可选系统预置（NVIDIA）或在「API 端点」页自定义。</li>
-            <li>仅支持 <strong>OpenAI 兼容</strong> 上游（chat/completions、models 等）。</li>
-            <li>同一批 Key 共用端点与优先级；导入后可在 Key列表 单条修改优先级。</li>
-            <li>优先级高的 Key 优先被调度；同优先级内轮询。</li>
-            <li>重复 Key 自动跳过，不覆盖已有状态。</li>
+            <li>${t("import_help_1")}</li>
+            <li>${t("import_help_2")}</li>
+            <li>${t("import_help_3")}</li>
+            <li>${t("import_help_4")}</li>
+            <li>${t("import_help_5")}</li>
           </ul>
         </div>
       </div>
@@ -953,8 +1618,8 @@ function pageEndpoints() {
         <div class="row-actions">
           ${
             e.is_system
-              ? `<span class="muted" style="font-size:11px">系统预置</span>`
-              : `<button class="icon-btn danger" data-ep-del="${e.id}" title="删除">${icon("trash")}</button>`
+              ? `<span class="muted" style="font-size:11px">${t("ep_system")}</span>`
+              : `<button class="icon-btn danger" data-ep-del="${e.id}" title="${escapeAttr(t("delete"))}">${icon("trash")}</button>`
           }
         </div>
       </td>
@@ -966,35 +1631,35 @@ function pageEndpoints() {
       <div class="panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">已配置端点</div>
-            <div class="panel-sub">Key 导入时绑定 · 探测与代理按 Key 端点转发</div>
+            <div class="panel-title">${t("ep_list_title")}</div>
+            <div class="panel-sub">${t("ep_list_sub")}</div>
           </div>
         </div>
         <div class="table-wrap" style="max-height:none;min-height:0">
           <table class="keys">
             <thead>
-              <tr><th>ID</th><th>名称</th><th>Base URL</th><th>启用</th><th></th></tr>
+              <tr><th>ID</th><th>${t("th_name")}</th><th>Base URL</th><th>${t("th_enabled")}</th><th></th></tr>
             </thead>
-            <tbody>${rows || `<tr><td colspan="5" class="empty">暂无端点</td></tr>`}</tbody>
+            <tbody>${rows || `<tr><td colspan="5" class="empty">${t("ep_empty")}</td></tr>`}</tbody>
           </table>
         </div>
       </div>
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">添加自定义端点</div>
+          <div class="panel-title">${t("ep_add_title")}</div>
         </div>
         <div class="panel-body">
           <div class="field" style="margin-bottom:12px">
-            <label>名称</label>
-            <input class="input" id="ep-name" placeholder="例如 OpenAI / 自建网关" />
+            <label>${t("th_name")}</label>
+            <input class="input" id="ep-name" placeholder="${escapeAttr(t("ep_name_ph"))}" />
           </div>
           <div class="field" style="margin-bottom:12px">
-            <label>Base URL（OpenAI 兼容，含 /v1）</label>
+            <label>${t("ep_url_label")}</label>
             <input class="input mono" id="ep-url" placeholder="https://api.openai.com/v1" />
           </div>
-          <button class="btn btn-primary" id="btn-ep-add">添加端点</button>
+          <button class="btn btn-primary" id="btn-ep-add">${t("ep_add_btn")}</button>
           <p class="muted" style="margin-top:14px;font-size:12px;line-height:1.5">
-            系统预置：<span class="code">https://integrate.api.nvidia.com/v1</span>。自定义端点须为 OpenAI 兼容协议。
+            ${t("ep_add_note")}
           </p>
         </div>
       </div>
@@ -1003,7 +1668,7 @@ function pageEndpoints() {
 
 function pageModels() {
   const epOpts = [
-    `<option value="">全部端点</option>`,
+    `<option value="">${t("all_endpoints")}</option>`,
     ...state.endpoints.map(
       (e) =>
         `<option value="${e.id}" ${String(state.modelsEndpointFilter) === String(e.id) ? "selected" : ""}>${escapeHtml(e.name)}</option>`
@@ -1022,7 +1687,7 @@ function pageModels() {
       <td class="muted">${escapeHtml(m.owned_by || "—")}</td>
       <td class="muted" title="${escapeAttr(m.endpoint_url || "")}">${escapeHtml(m.endpoint_name || "—")}</td>
       <td class="mono muted">${fmtTime(m.discovered_at)}</td>
-      <td><button class="btn btn-ghost btn-sm" data-map-from="${escapeAttr(m.model_id)}" title="以此为上游目标新建映射">映射</button></td>
+      <td><button class="btn btn-ghost btn-sm" data-map-from="${escapeAttr(m.model_id)}" title="${escapeAttr(t("map_btn_title"))}">${t("map_btn")}</button></td>
     </tr>`
     )
     .join("");
@@ -1031,15 +1696,15 @@ function pageModels() {
       (m) => `<tr>
       <td class="mono">${escapeHtml(m.client_model)}</td>
       <td class="mono">${escapeHtml(m.target_model)}</td>
-      <td class="muted">${m.endpoint_id ? escapeHtml(m.endpoint_name || "#" + m.endpoint_id) : "全局"}</td>
-      <td><button class="toggle ${m.enabled ? "on" : ""}" data-map-toggle="${m.id}" title="${m.enabled ? "禁用" : "启用"}"></button></td>
+      <td class="muted">${m.endpoint_id ? escapeHtml(m.endpoint_name || "#" + m.endpoint_id) : t("map_global")}</td>
+      <td><button class="toggle ${m.enabled ? "on" : ""}" data-map-toggle="${m.id}" title="${m.enabled ? t("disable") : t("enable")}"></button></td>
       <td class="muted">${escapeHtml(m.note || "—")}</td>
-      <td><button class="icon-btn danger" data-map-del="${m.id}" title="删除">${icon("trash")}</button></td>
+      <td><button class="icon-btn danger" data-map-del="${m.id}" title="${escapeAttr(t("delete"))}">${icon("trash")}</button></td>
     </tr>`
     )
     .join("");
   const epMapOpts = [
-    `<option value="0">全局（所有端点）</option>`,
+    `<option value="0">${t("map_global_all")}</option>`,
     ...state.endpoints.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`),
   ].join("");
   const discoveredTargets = [...new Set((state.discoveredModels || []).map((m) => m.model_id).filter(Boolean))].sort();
@@ -1049,22 +1714,22 @@ function pageModels() {
       <div class="panel" style="grid-column:1/-1">
         <div class="panel-head">
           <div>
-            <div class="panel-title">上游模型探测</div>
-            <div class="panel-sub">对端点发 GET /models 拉取支持的模型列表并缓存 · 共 ${fmtNum(models.length)} 条显示</div>
+            <div class="panel-title">${t("models_title")}</div>
+            <div class="panel-sub">${t("models_sub", { n: fmtNum(models.length) })}</div>
           </div>
           <div class="toolbar">
             <select class="select input-sm" id="models-ep-filter" style="width:auto">${epOpts}</select>
-            <input class="input input-sm" id="models-q" placeholder="筛选 model id" value="${escapeAttr(state.modelsQuery)}" style="width:140px" />
-            <button class="btn btn-secondary btn-sm" id="btn-models-refresh">刷新缓存</button>
-            <button class="btn btn-primary btn-sm" id="btn-models-discover">${icon("radar")} 探测模型</button>
+            <input class="input input-sm" id="models-q" placeholder="${escapeAttr(t("models_filter_ph"))}" value="${escapeAttr(state.modelsQuery)}" style="width:140px" />
+            <button class="btn btn-secondary btn-sm" id="btn-models-refresh">${t("models_refresh")}</button>
+            <button class="btn btn-primary btn-sm" id="btn-models-discover">${icon("radar")} ${t("models_discover")}</button>
           </div>
         </div>
         <div class="table-wrap">
           ${
             !models.length
-              ? `<div class="empty"><div class="empty-title">暂无模型缓存</div><div class="empty-desc">选择端点后点击「探测模型」，需该端点下有启用中的 Key</div></div>`
+              ? `<div class="empty"><div class="empty-title">${t("models_empty")}</div><div class="empty-desc">${t("models_empty_desc")}</div></div>`
               : `<table class="keys">
-            <thead><tr><th>Model ID</th><th>Owned By</th><th>端点</th><th>探测时间</th><th></th></tr></thead>
+            <thead><tr><th>Model ID</th><th>Owned By</th><th>${t("th_endpoint")}</th><th>${t("th_discovered")}</th><th></th></tr></thead>
             <tbody>${modelRows}</tbody>
           </table>`
           }
@@ -1073,51 +1738,49 @@ function pageModels() {
       <div class="panel" style="grid-column:1/-1">
         <div class="panel-head">
           <div>
-            <div class="panel-title">模型映射</div>
-            <div class="panel-sub">客户端请求中的 model 在转发前改写为上游真实 model · 端点规则优先于全局</div>
+            <div class="panel-title">${t("maps_title")}</div>
+            <div class="panel-sub">${t("maps_sub")}</div>
           </div>
         </div>
         <div class="panel-body">
           <div class="settings-grid" style="margin-bottom:14px">
             <div class="field">
-              <label>客户端 Model</label>
-              <input class="input mono" id="map-client" placeholder="例如 gpt-4o / claude-3 / *（兜底）" />
+              <label>${t("map_client_label")}</label>
+              <input class="input mono" id="map-client" placeholder="${escapeAttr(t("map_client_ph"))}" />
             </div>
             <div class="field">
-              <label>上游 Target Model</label>
-              <input class="input mono" id="map-target" list="map-target-list" placeholder="例如 meta/llama-3.1-8b-instruct" />
+              <label>${t("map_target_label")}</label>
+              <input class="input mono" id="map-target" list="map-target-list" placeholder="${escapeAttr(t("map_target_ph"))}" />
               <datalist id="map-target-list">${targetDatalist}</datalist>
             </div>
             <div class="field">
-              <label>作用范围</label>
+              <label>${t("map_scope_label")}</label>
               <select class="select" id="map-endpoint">${epMapOpts}</select>
             </div>
             <div class="field">
-              <label>备注（可选）</label>
-              <input class="input" id="map-note" placeholder="说明用途" />
+              <label>${t("map_note_label")}</label>
+              <input class="input" id="map-note" placeholder="${escapeAttr(t("map_note_ph"))}" />
             </div>
           </div>
-          <button class="btn btn-primary" id="btn-map-add">添加映射</button>
+          <button class="btn btn-primary" id="btn-map-add">${t("map_add_btn")}</button>
           <details style="margin-top:14px">
-            <summary class="muted" style="cursor:pointer;font-size:13px">批量导入映射（CSV）</summary>
+            <summary class="muted" style="cursor:pointer;font-size:13px">${t("map_import_summary")}</summary>
             <div class="field" style="margin-top:10px">
-              <label>client_model,target_model[,endpoint_id][,note] 每行一条（client_model 可用 * 兜底）</label>
+              <label>${t("map_import_label")}</label>
               <textarea class="input mono" id="map-import-text" rows="4" placeholder="gpt-4o,meta/llama-3.1-8b-instruct,0,global alias&#10;*,meta/llama-3.1-8b-instruct,0,default fallback"></textarea>
             </div>
-            <button class="btn btn-secondary btn-sm" id="btn-map-import" style="margin-top:8px">批量导入</button>
+            <button class="btn btn-secondary btn-sm" id="btn-map-import" style="margin-top:8px">${t("map_import_btn")}</button>
           </details>
           <p class="muted" style="margin-top:10px;font-size:12px;line-height:1.5">
-            解析顺序：端点精确 → 全局精确 → 端点 <span class="code">*</span> → 全局 <span class="code">*</span> → 原样转发。
-            <span class="code">*</span> 为全量兜底（不是前缀通配），不会出现在 <span class="code">GET /v1/models</span>。
-            请求日志记录客户端原始 model 与 mapped_model；调度日志在改写时标注 <span class="code">model A → B</span>。
+            ${t("map_note_html")}
           </p>
         </div>
         <div class="table-wrap" style="max-height:none">
           ${
             !state.modelMaps?.length
-              ? `<div class="empty"><div class="empty-title">暂无映射</div></div>`
+              ? `<div class="empty"><div class="empty-title">${t("maps_empty")}</div></div>`
               : `<table class="keys">
-            <thead><tr><th>客户端</th><th>上游目标</th><th>范围</th><th>启用</th><th>备注</th><th></th></tr></thead>
+            <thead><tr><th>${t("th_client")}</th><th>${t("th_target")}</th><th>${t("th_scope")}</th><th>${t("th_enabled")}</th><th>${t("th_note")}</th><th></th></tr></thead>
             <tbody>${mapRows}</tbody>
           </table>`
           }
@@ -1156,7 +1819,6 @@ function chatModelOptions() {
 
 function pageChat() {
   const c = state.chat;
-  const en = lang === "en";
   const isGateway = c.mode !== "upstream";
   const akOpts = (state.accessKeys || [])
     .filter((k) => k.enabled !== false)
@@ -1180,12 +1842,8 @@ function pageChat() {
   const msgHTML =
     !c.messages.length && !c.running
       ? `<div class="chat-empty">
-          <div class="chat-empty-title">${en ? "Try the gateway live" : "在线试聊"}</div>
-          <div class="chat-empty-sub">${
-            en
-              ? "Gateway mode uses a client access key through full /v1 scheduling. Upstream mode pins one pool key."
-              : "「网关」模式用访问密钥走完整 /v1 调度；「单 Key」模式固定一把上游池 Key。"
-          }</div>
+          <div class="chat-empty-title">${t("chat_empty_title")}</div>
+          <div class="chat-empty-sub">${t("chat_empty_sub")}</div>
         </div>`
       : c.messages
           .map((m, i) => {
@@ -1206,7 +1864,7 @@ function pageChat() {
                 )}</div>`
               : "";
             return `<div class="chat-bubble chat-${role}" data-idx="${i}">
-              <div class="chat-role">${role === "assistant" ? (en ? "Assistant" : "助手") : role === "system" ? "System" : en ? "You" : "你"}</div>
+              <div class="chat-role">${role === "assistant" ? t("chat_role_assistant") : role === "system" ? "System" : t("chat_role_you")}</div>
               <div class="chat-text">${escapeHtml(m.content || "")}</div>
               ${meta}
             </div>`;
@@ -1218,34 +1876,34 @@ function pageChat() {
       <aside class="chat-config panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">${en ? "Session" : "会话配置"}</div>
-            <div class="panel-sub">${en ? "Same path as real /v1 clients in gateway mode" : "网关模式与真实客户端调用路径一致"}</div>
+            <div class="panel-title">${t("chat_session")}</div>
+            <div class="panel-sub">${t("chat_session_sub")}</div>
           </div>
         </div>
         <div class="panel-body chat-config-body">
           <label class="field">
-            <span>${en ? "Mode" : "模式"}</span>
+            <span>${t("chat_mode")}</span>
             <select class="select" id="chat-mode">
-              <option value="gateway" ${isGateway ? "selected" : ""}>${en ? "Gateway (access key)" : "网关（访问密钥）"}</option>
-              <option value="upstream" ${!isGateway ? "selected" : ""}>${en ? "Upstream pool key" : "单上游 Key"}</option>
+              <option value="gateway" ${isGateway ? "selected" : ""}>${t("chat_mode_gateway")}</option>
+              <option value="upstream" ${!isGateway ? "selected" : ""}>${t("chat_mode_upstream")}</option>
             </select>
           </label>
           <label class="field" id="chat-ak-field" style="${isGateway ? "" : "display:none"}">
-            <span>${en ? "Access key" : "访问密钥"}</span>
+            <span>${t("chat_access_key")}</span>
             <select class="select" id="chat-access-key">
-              <option value="0">${en ? "— select —" : "— 选择 —"}</option>
-              ${akOpts || `<option value="0" disabled>${en ? "No access keys" : "暂无访问密钥"}</option>`}
+              <option value="0">${t("chat_select")}</option>
+              ${akOpts || `<option value="0" disabled>${t("chat_no_access_keys")}</option>`}
             </select>
           </label>
           <label class="field" id="chat-uk-field" style="${isGateway ? "display:none" : ""}">
-            <span>${en ? "Upstream key" : "上游 Key"}</span>
+            <span>${t("chat_upstream_key")}</span>
             <select class="select" id="chat-upstream-key">
-              <option value="0">${en ? "— select —" : "— 选择 —"}</option>
-              ${ukOpts || `<option value="0" disabled>${en ? "Load keys… open Keys page once if empty" : "列表为空时可先打开 Key 列表刷新"}</option>`}
+              <option value="0">${t("chat_select")}</option>
+              ${ukOpts || `<option value="0" disabled>${t("chat_no_upstream_keys")}</option>`}
             </select>
           </label>
           <label class="field">
-            <span>${en ? "Model" : "模型"}</span>
+            <span>${t("chat_model")}</span>
             <input class="input" id="chat-model" list="chat-model-list" placeholder="model id" value="${escapeAttr(c.model || "")}" />
             <datalist id="chat-model-list">${modelOpts}</datalist>
           </label>
@@ -1261,14 +1919,14 @@ function pageChat() {
           </div>
           <label class="field chat-check" style="${isGateway ? "" : "opacity:0.45"}">
             <input type="checkbox" id="chat-stream" ${c.stream && isGateway ? "checked" : ""} ${isGateway ? "" : "disabled"} />
-            <span>${en ? "Stream (SSE)" : "流式输出"} ${isGateway ? "" : en ? "— gateway only" : "— 仅网关模式"}</span>
+            <span>${t("chat_stream")} ${isGateway ? "" : t("chat_stream_gateway_only")}</span>
           </label>
           <label class="field">
-            <span>${en ? "System prompt (optional)" : "System（可选）"}</span>
+            <span>${t("chat_system_label")}</span>
             <textarea class="textarea" id="chat-system" rows="3" placeholder="You are a helpful assistant.">${escapeHtml(c.system || "")}</textarea>
           </label>
           <div class="chat-config-actions">
-            <button class="btn btn-secondary btn-sm" id="chat-clear" ${c.running ? "disabled" : ""}>${en ? "Clear chat" : "清空会话"}</button>
+            <button class="btn btn-secondary btn-sm" id="chat-clear" ${c.running ? "disabled" : ""}>${t("chat_clear")}</button>
           </div>
           ${
             c.lastMeta
@@ -1290,18 +1948,18 @@ function pageChat() {
       <section class="chat-main panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">${en ? "Conversation" : "对话"}</div>
-            <div class="panel-sub">${c.messages.filter((m) => m.role !== "system").length} ${en ? "messages" : "条消息"}${c.running ? (en ? " · generating…" : " · 生成中…") : ""}</div>
+            <div class="panel-title">${t("chat_conversation")}</div>
+            <div class="panel-sub">${c.messages.filter((m) => m.role !== "system").length} ${t("chat_messages")}${c.running ? t("chat_generating") : ""}</div>
           </div>
         </div>
         <div class="chat-messages" id="chat-messages">${msgHTML}</div>
         <div class="chat-composer">
-          <textarea class="textarea" id="chat-input" rows="3" placeholder="${en ? "Message… (Enter send, Shift+Enter newline)" : "输入消息… Enter 发送，Shift+Enter 换行"}" ${c.running ? "disabled" : ""}>${escapeHtml(c.input || "")}</textarea>
+          <textarea class="textarea" id="chat-input" rows="3" placeholder="${escapeAttr(t("chat_input_ph"))}" ${c.running ? "disabled" : ""}>${escapeHtml(c.input || "")}</textarea>
           <div class="chat-composer-actions">
             ${
               c.running
-                ? `<button class="btn btn-danger btn-sm" id="chat-stop">${en ? "Stop" : "停止"}</button>`
-                : `<button class="btn btn-primary" id="chat-send">${icon("play")} ${en ? "Send" : "发送"}</button>`
+                ? `<button class="btn btn-danger btn-sm" id="chat-stop">${t("chat_stop")}</button>`
+                : `<button class="btn btn-primary" id="chat-send">${icon("play")} ${t("chat_send")}</button>`
             }
           </div>
         </div>
@@ -1313,66 +1971,51 @@ function pageProbe() {
   const s = state.settings || {};
   const current = normalizeInterval(s.probe_interval || state.config?.probe_interval || "30m");
   const presets = [
-    { v: "5m", label: "5 分钟" },
-    { v: "10m", label: "10 分钟" },
-    { v: "15m", label: "15 分钟" },
-    { v: "30m", label: "30 分钟" },
-    { v: "1h", label: "1 小时" },
-    { v: "2h", label: "2 小时" },
-    { v: "6h", label: "6 小时" },
-    { v: "12h", label: "12 小时" },
-    { v: "24h", label: "24 小时" },
-    { v: "7d", label: "7 天" },
-    { v: "30d", label: "30 天" },
-    { v: "365d", label: "365 天" },
+    { v: "5m", label: t("n_minutes", { n: 5 }) },
+    { v: "10m", label: t("n_minutes", { n: 10 }) },
+    { v: "15m", label: t("n_minutes", { n: 15 }) },
+    { v: "30m", label: t("n_minutes", { n: 30 }) },
+    { v: "1h", label: t("n_hours", { n: 1 }) },
+    { v: "2h", label: t("n_hours", { n: 2 }) },
+    { v: "6h", label: t("n_hours", { n: 6 }) },
+    { v: "12h", label: t("n_hours", { n: 12 }) },
+    { v: "24h", label: t("n_hours", { n: 24 }) },
+    { v: "7d", label: t("n_days", { n: 7 }) },
+    { v: "30d", label: t("n_days", { n: 30 }) },
+    { v: "365d", label: t("n_days", { n: 365 }) },
   ];
   const known = presets.some((p) => p.v === current);
-  const longHint =
-    (() => {
-      const re = /(\d+(?:\.\d+)?)(d|h|m|s)/gi;
-      let ms = 0;
-      let m;
-      const str = String(current);
-      while ((m = re.exec(str))) {
-        const n = Number(m[1]);
-        const u = m[2].toLowerCase();
-        if (u === "d") ms += n * 86400000;
-        else if (u === "h") ms += n * 3600000;
-        else if (u === "m") ms += n * 60000;
-        else if (u === "s") ms += n * 1000;
-      }
-      return ms >= 7 * 86400000;
-    })();
+  const longHint = durationToMs(current) >= 7 * 86400000;
   const smartOn = s.probe_smart !== false && s.probe_smart !== 0;
   return `
     <div class="panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title">Key 探测</div>
-          <div class="panel-sub">对各 Key 发最小 chat/completions（max_tokens=1）校验鉴权；不用 /models（NVIDIA 对坏 Key 也返回 200）</div>
+          <div class="panel-title">${t("probe_title")}</div>
+          <div class="panel-sub">${t("probe_sub")}</div>
         </div>
       </div>
       <div class="panel-body">
         <div class="setting-row">
           <div>
-            <div class="setting-title">定时探测</div>
-            <div class="setting-desc">按下方频率自动扫描启用中的 Key（智能模式可跳过近期 valid）</div>
+            <div class="setting-title">${t("probe_scheduled")}</div>
+            <div class="setting-desc">${t("probe_scheduled_desc")}</div>
           </div>
           <button class="toggle ${s.probe_enabled ? "on" : ""}" id="tog-probe"></button>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">智能探测</div>
-            <div class="setting-desc">定时任务优先问题 Key；近期 valid 可跳过以省配额。手动「立即全量」仍扫全部</div>
+            <div class="setting-title">${t("probe_smart")}</div>
+            <div class="setting-desc">${t("probe_smart_desc")}</div>
           </div>
           <button class="toggle ${smartOn ? "on" : ""}" id="tog-probe-smart"></button>
         </div>
         <div class="setting-row setting-row-stack">
           <div>
-            <div class="setting-title">探测频率</div>
-            <div class="setting-desc">当前 <span class="code">${escapeHtml(current)}</span> · 范围 1m–365d${
+            <div class="setting-title">${t("probe_interval")}</div>
+            <div class="setting-desc">${t("probe_interval_desc", { current: escapeHtml(current) })}${
               longHint
-                ? ` · <span style="color:var(--warn,#e6a23c)">间隔 ≥7 天时失效 Key 可能长期留在池中</span>`
+                ? ` · <span style="color:var(--warn,#e6a23c)">${t("probe_interval_warn")}</span>`
                 : ""
             }</div>
           </div>
@@ -1386,25 +2029,25 @@ function pageProbe() {
                 .join("")}
             </div>
             <div class="toolbar" style="margin-top:10px">
-              <input class="input input-sm" id="interval-custom" style="width:120px" placeholder="如 45m / 7d" value="${known ? "" : escapeAttr(current)}" />
-              <button class="btn btn-secondary btn-sm" id="btn-interval-custom">应用自定义</button>
+              <input class="input input-sm" id="interval-custom" style="width:120px" placeholder="${escapeAttr(t("probe_custom_ph"))}" value="${known ? "" : escapeAttr(current)}" />
+              <button class="btn btn-secondary btn-sm" id="btn-interval-custom">${t("probe_apply_custom")}</button>
             </div>
           </div>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">自动禁用失效 Key</div>
-            <div class="setting-desc">invalid / exhausted 时自动 enabled=false</div>
+            <div class="setting-title">${t("probe_auto_disable")}</div>
+            <div class="setting-desc">${t("probe_auto_disable_desc")}</div>
           </div>
           <button class="toggle ${s.probe_auto_disable ? "on" : ""}" id="tog-auto-disable"></button>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">立即全量探测</div>
-            <div class="setting-desc">并发探测所有启用 Key</div>
+            <div class="setting-title">${t("probe_all_now")}</div>
+            <div class="setting-desc">${t("probe_all_now_desc")}</div>
           </div>
           <button class="btn btn-primary" id="btn-probe-all" ${s.probe_running ? "disabled" : ""}>
-            ${icon("radar")} ${s.probe_running ? "探测中…" : "开始探测"}
+            ${icon("radar")} ${s.probe_running ? t("probing") : t("probe_start")}
           </button>
         </div>
       </div>
@@ -1560,16 +2203,14 @@ function keysPanel() {
     <section class="panel dash-panel dash-keys">
       <div class="panel-head">
         <div>
-          <div class="panel-title">${lang === "en" ? "Keys" : "密钥"}</div>
-          <div class="panel-sub">${lang === "en"
-            ? "Client access keys (/v1) and admin login token. Upstream provider keys stay under Key list."
-            : "管理「访问密钥」（客户端 /v1）与「管理密钥」（登录控制台）。上游厂商 Key 仍在 Key 列表。"}</div>
+          <div class="panel-title">${t("keys_panel_title")}</div>
+          <div class="panel-sub">${t("keys_panel_sub")}</div>
         </div>
       </div>
       <div class="panel-body" style="padding-bottom:8px">
         <div class="seg" id="keys-tab">
-          <button type="button" data-keys-tab="access" class="${tab === "access" ? "active" : ""}">${lang === "en" ? "Access keys" : "访问密钥"} · ${fmtNum(state.accessTotal)}</button>
-          <button type="button" data-keys-tab="admin" class="${tab === "admin" ? "active" : ""}">${lang === "en" ? "Admin token" : "管理密钥"}</button>
+          <button type="button" data-keys-tab="access" class="${tab === "access" ? "active" : ""}">${t("tab_access_keys")} · ${fmtNum(state.accessTotal)}</button>
+          <button type="button" data-keys-tab="admin" class="${tab === "admin" ? "active" : ""}">${t("tab_admin_token")}</button>
         </div>
       </div>
       ${tab === "admin" ? adminTokenPanelBody() : accessKeysPanelBody()}
@@ -1589,15 +2230,15 @@ function accessKeysPanelBody() {
       <td class="mono">#${k.id}</td>
       <td>${secretCell}</td>
       <td>${escapeHtml(k.label || "—")}</td>
-      <td class="mono" title="${lang === "en" ? "RPM · 0=unlimited" : "每分钟上限 · 0=不限"}">
+      <td class="mono" title="${escapeAttr(t("ak_rpm_title"))}">
         <input class="input input-sm mono" data-ak-rpm="${k.id}" type="number" min="0" max="1000000" value="${rpm}" style="width:68px" />
       </td>
       <td><button class="toggle ${k.enabled ? "on" : ""}" data-ak-toggle="${k.id}" title="enable/disable"></button></td>
       <td class="mono muted">${fmtTime(k.last_used_at)}</td>
       <td>
         <div class="toolbar" style="gap:4px;justify-content:flex-end">
-          <button class="btn btn-ghost btn-sm" data-ak-reveal="${k.id}">${isOpen ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
-          <button class="btn btn-secondary btn-sm" data-ak-copy="${k.id}">${lang === "en" ? "Copy" : "复制"}</button>
+          <button class="btn btn-ghost btn-sm" data-ak-reveal="${k.id}">${isOpen ? t("hide") : t("show")}</button>
+          <button class="btn btn-secondary btn-sm" data-ak-copy="${k.id}">${t("copy")}</button>
           <button class="icon-btn danger" data-ak-del="${k.id}" title="delete">${icon("trash")}</button>
         </div>
       </td>
@@ -1609,34 +2250,32 @@ function accessKeysPanelBody() {
     <div class="panel-body" style="padding-top:0">
       ${created ? `
       <div class="key-banner">
-        <div class="setting-title">${lang === "en" ? "New access key" : "新访问密钥"}</div>
+        <div class="setting-title">${t("ak_new")}</div>
         <div class="mono key-banner-secret">${escapeHtml(created.key)}</div>
         <div class="toolbar" style="margin-top:10px">
-          <button class="btn btn-primary btn-sm" id="btn-ak-copy">${lang === "en" ? "Copy" : "复制"}</button>
-          <button class="btn btn-ghost btn-sm" id="btn-ak-dismiss">${lang === "en" ? "Dismiss" : "关闭"}</button>
+          <button class="btn btn-primary btn-sm" id="btn-ak-copy">${t("copy")}</button>
+          <button class="btn btn-ghost btn-sm" id="btn-ak-dismiss">${t("dismiss")}</button>
         </div>
       </div>` : ""}
       <div class="toolbar" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <input class="input input-sm" id="ak-label" placeholder="${lang === "en" ? "Label" : "备注"}" style="width:120px" />
-        <input class="input input-sm mono" id="ak-custom" placeholder="${lang === "en" ? "Custom secret (optional)" : "自定义（可选）"}" style="min-width:160px;flex:1" />
-        <button class="btn btn-primary btn-sm" id="btn-ak-create">${lang === "en" ? "Create" : "创建"}</button>
+        <input class="input input-sm" id="ak-label" placeholder="${escapeAttr(t("ak_label_ph"))}" style="width:120px" />
+        <input class="input input-sm mono" id="ak-custom" placeholder="${escapeAttr(t("ak_custom_ph"))}" style="min-width:160px;flex:1" />
+        <button class="btn btn-primary btn-sm" id="btn-ak-create">${t("create")}</button>
       </div>
       <p class="muted" style="font-size:12px;line-height:1.5;margin:0 0 10px">
-        ${lang === "en"
-          ? `<span class="code">Authorization: Bearer &lt;key&gt;</span> → <span class="code">/v1</span>`
-          : `<span class="code">Authorization: Bearer &lt;key&gt;</span> 调用 <span class="code">/v1</span>`}
+        ${t("ak_usage_html")}
       </p>
     </div>
     <div class="table-wrap" style="max-height:360px;min-height:0;border-top:1px solid var(--line)">
       ${
         !state.accessKeys?.length
-          ? `<div class="empty"><div class="empty-title">${lang === "en" ? "No access keys" : "暂无访问密钥"}</div>
-            <div class="empty-desc">${lang === "en" ? "Created on first run." : "首次启动会自动生成。"}</div></div>`
+          ? `<div class="empty"><div class="empty-title">${t("ak_empty")}</div>
+            <div class="empty-desc">${t("ak_empty_hint")}</div></div>`
           : `<table class="keys">
         <thead><tr>
-          <th>ID</th><th>${lang === "en" ? "Secret" : "密钥"}</th><th>${lang === "en" ? "Label" : "备注"}</th>
-          <th>RPM</th><th>${lang === "en" ? "On" : "启用"}</th>
-          <th>${lang === "en" ? "Used" : "最近使用"}</th><th></th>
+          <th>ID</th><th>${t("th_secret")}</th><th>${t("th_label")}</th>
+          <th>RPM</th><th>${t("th_on")}</th>
+          <th>${t("th_used")}</th><th></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>`
@@ -1652,33 +2291,29 @@ function adminTokenPanelBody() {
     <div class="panel-body" style="padding-top:4px">
       ${rotated ? `
       <div class="key-banner" style="border-color:var(--warn)">
-        <div class="setting-title">${lang === "en" ? "Admin token rotated — save now" : "管理密钥已轮换 — 请立即保存"}</div>
+        <div class="setting-title">${t("admin_rotated_banner")}</div>
         <div class="mono key-banner-secret">${escapeHtml(rotated)}</div>
         <div class="toolbar" style="margin-top:10px">
-          <button class="btn btn-primary btn-sm" id="btn-admin-copy-rot">${lang === "en" ? "Copy" : "复制"}</button>
-          <button class="btn btn-ghost btn-sm" id="btn-admin-dismiss-rot">${lang === "en" ? "Dismiss" : "关闭"}</button>
+          <button class="btn btn-primary btn-sm" id="btn-admin-copy-rot">${t("copy")}</button>
+          <button class="btn btn-ghost btn-sm" id="btn-admin-dismiss-rot">${t("dismiss")}</button>
         </div>
       </div>` : ""}
       <div class="setting-row" style="align-items:flex-start">
         <div style="flex:1;min-width:0">
-          <div class="setting-title">${lang === "en" ? "Admin login token" : "管理密钥"}</div>
-          <div class="setting-desc">${lang === "en"
-            ? "Used to open this console and call /admin/api. Prefix sk-admin-… · Rotating invalidates old sessions."
-            : "用于登录本控制台与调用 /admin/api。前缀 sk-admin-… · 轮换后旧会话立即失效。"}</div>
+          <div class="setting-title">${t("admin_token_title")}</div>
+          <div class="setting-desc">${t("admin_token_desc")}</div>
           <div class="mono" style="margin-top:12px;padding:12px 14px;background:var(--bg-0);border-radius:8px;border:1px solid var(--line);word-break:break-all;font-size:13px;line-height:1.5">
-            ${show ? escapeHtml(show) : `<span class="muted">${lang === "en" ? "Hidden — click Show" : "已隐藏 — 点击查看"}</span>`}
+            ${show ? escapeHtml(show) : `<span class="muted">${t("admin_hidden")}</span>`}
           </div>
         </div>
       </div>
       <div class="toolbar" style="margin-top:14px;flex-wrap:wrap;gap:8px">
-        <button class="btn btn-secondary btn-sm" id="btn-admin-reveal">${show && !rotated ? (lang === "en" ? "Hide" : "隐藏") : lang === "en" ? "Show" : "查看"}</button>
-        <button class="btn btn-primary btn-sm" id="btn-admin-copy">${lang === "en" ? "Copy" : "复制"}</button>
-        <button class="btn btn-ghost btn-sm" id="btn-admin-rotate" style="color:var(--warn)">${lang === "en" ? "Rotate" : "轮换"}</button>
+        <button class="btn btn-secondary btn-sm" id="btn-admin-reveal">${show && !rotated ? t("hide") : t("show")}</button>
+        <button class="btn btn-primary btn-sm" id="btn-admin-copy">${t("copy")}</button>
+        <button class="btn btn-ghost btn-sm" id="btn-admin-rotate" style="color:var(--warn)">${t("rotate")}</button>
       </div>
       <p class="muted" style="font-size:12px;line-height:1.55;margin:14px 0 0">
-        ${lang === "en"
-          ? "Also stored in <span class=\"code\">data/credentials.txt</span> on first run. After rotate, update localStorage login yourself (auto-updated in this browser)."
-          : "首次启动写入 <span class=\"code\">data/credentials.txt</span>。轮换后本浏览器会话会自动更新；其他设备需重新登录。"}
+        ${t("admin_token_note")}
       </p>
     </div>`;
 }
@@ -1692,14 +2327,14 @@ function pageSettings() {
   const keepSched = s.log_keep_schedule ?? 15000;
   const reqCount = s.log_request_count ?? "—";
   const schedCount = s.log_schedule_count ?? "—";
-  const lastAt = s.log_cleanup_last_at ? fmtTime(s.log_cleanup_last_at) : "尚未执行";
+  const lastAt = s.log_cleanup_last_at ? fmtTime(s.log_cleanup_last_at) : t("cleanup_never");
   const intervalPresets = [
-    { v: "15m", label: "15 分钟" },
-    { v: "30m", label: "30 分钟" },
-    { v: "1h", label: "1 小时" },
-    { v: "6h", label: "6 小时" },
-    { v: "12h", label: "12 小时" },
-    { v: "24h", label: "24 小时" },
+    { v: "15m", label: t("n_minutes", { n: 15 }) },
+    { v: "30m", label: t("n_minutes", { n: 30 }) },
+    { v: "1h", label: t("n_hours", { n: 1 }) },
+    { v: "6h", label: t("n_hours", { n: 6 }) },
+    { v: "12h", label: t("n_hours", { n: 12 }) },
+    { v: "24h", label: t("n_hours", { n: 24 }) },
   ];
   const keepPresets = [
     { req: 1000, sched: 3000, label: "1k / 3k" },
@@ -1712,22 +2347,22 @@ function pageSettings() {
       <div class="panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">日志自动清理</div>
-            <div class="panel-sub">限制 request_logs / schedule_logs 行数，避免 SQLite 无限膨胀</div>
+            <div class="panel-title">${t("cleanup_title")}</div>
+            <div class="panel-sub">${t("cleanup_sub")}</div>
           </div>
         </div>
         <div class="panel-body">
           <div class="setting-row">
             <div>
-              <div class="setting-title">启用自动清理</div>
-              <div class="setting-desc">按间隔删除超出保留条数的旧日志（默认开启）</div>
+              <div class="setting-title">${t("cleanup_enable")}</div>
+              <div class="setting-desc">${t("cleanup_enable_desc")}</div>
             </div>
             <button class="toggle ${cleanupOn ? "on" : ""}" id="tog-log-cleanup"></button>
           </div>
           <div class="setting-row setting-row-stack">
             <div>
-              <div class="setting-title">清理间隔</div>
-              <div class="setting-desc">当前 <span class="code">${escapeHtml(interval)}</span> · 启动约 30s 后也会跑一次</div>
+              <div class="setting-title">${t("cleanup_interval")}</div>
+              <div class="setting-desc">${t("cleanup_interval_desc", { current: escapeHtml(interval) })}</div>
             </div>
             <div class="interval-controls">
               <div class="seg" id="log-interval-seg">
@@ -1742,8 +2377,8 @@ function pageSettings() {
           </div>
           <div class="setting-row setting-row-stack">
             <div>
-              <div class="setting-title">保留条数</div>
-              <div class="setting-desc">请求日志 / 调度日志 · 当前 <span class="code">${fmtNum(keepReq)}</span> / <span class="code">${fmtNum(keepSched)}</span></div>
+              <div class="setting-title">${t("cleanup_keep")}</div>
+              <div class="setting-desc">${t("cleanup_keep_desc", { req: fmtNum(keepReq), sched: fmtNum(keepSched) })}</div>
             </div>
             <div class="interval-controls">
               <div class="seg" id="log-keep-seg">
@@ -1755,47 +2390,47 @@ function pageSettings() {
                   .join("")}
               </div>
               <div class="toolbar" style="margin-top:10px;flex-wrap:wrap">
-                <input class="input input-sm" id="keep-req-custom" type="number" min="100" max="1000000" style="width:110px" placeholder="请求条数" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepReq}" />
-                <input class="input input-sm" id="keep-sched-custom" type="number" min="100" max="3000000" style="width:110px" placeholder="调度条数" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepSched}" />
-                <button class="btn btn-secondary btn-sm" id="btn-keep-custom">应用</button>
+                <input class="input input-sm" id="keep-req-custom" type="number" min="100" max="1000000" style="width:110px" placeholder="${escapeAttr(t("keep_req_ph"))}" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepReq}" />
+                <input class="input input-sm" id="keep-sched-custom" type="number" min="100" max="3000000" style="width:110px" placeholder="${escapeAttr(t("keep_sched_ph"))}" value="${keepPresets.some((p) => p.req === keepReq && p.sched === keepSched) ? "" : keepSched}" />
+                <button class="btn btn-secondary btn-sm" id="btn-keep-custom">${t("apply")}</button>
               </div>
             </div>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-title">当前库存</div>
-              <div class="setting-desc mono">请求 ${fmtNum(reqCount)} · 调度 ${fmtNum(schedCount)} · 上次清理 ${escapeHtml(lastAt)}</div>
+              <div class="setting-title">${t("cleanup_stock")}</div>
+              <div class="setting-desc mono">${t("cleanup_stock_desc", { req: fmtNum(reqCount), sched: fmtNum(schedCount), last: escapeHtml(lastAt) })}</div>
             </div>
             <button class="btn btn-primary btn-sm" id="btn-log-cleanup-now" ${s.log_cleanup_running ? "disabled" : ""}>
-              ${s.log_cleanup_running ? "清理中…" : "立即清理"}
+              ${s.log_cleanup_running ? t("cleaning") : t("cleanup_now")}
             </button>
           </div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">运行时</div></div>
+        <div class="panel-head"><div class="panel-title">${t("runtime_title")}</div></div>
         <div class="panel-body">
-          <div class="setting-row"><div><div class="setting-title">默认上游（环境变量）</div><div class="setting-desc mono">${escapeHtml(c.upstream || "—")}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">监听</div><div class="setting-desc mono">${escapeHtml(c.listen || "—")}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">单请求最大换 Key 次数</div><div class="setting-desc mono">${c.retry_max_key_switches ?? "—"}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">限流冷却</div><div class="setting-desc mono">${escapeHtml(c.rate_limit_cooldown || "—")}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">Key 加密 at rest</div><div class="setting-desc mono">${c.key_encryption ? "on" : "off"}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">异步日志</div><div class="setting-desc mono">${c.async_logs ? "on" : "off"}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">Metrics /v1 限流</div><div class="setting-desc mono">${c.metrics_enabled ? "metrics on" : "metrics off"} · ${c.gateway_rate_limit || 0}/min</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">CORS / 私有端点</div><div class="setting-desc mono">${c.cors_configured ? "CORS set" : "CORS off"} · private ${c.allow_private_endpoints ? "allow" : "block"}</div></div></div>
-          <div class="setting-row"><div><div class="setting-title">客户端访问密钥</div><div class="setting-desc mono">${fmtNum(c.access_keys_count ?? 0)} 条 · 在「总览」页管理</div></div></div>
-          ${c.credentials_file ? `<div class="setting-row"><div><div class="setting-title">首次凭证文件</div><div class="setting-desc mono">${escapeHtml(c.credentials_file)}</div></div></div>` : ""}
+          <div class="setting-row"><div><div class="setting-title">${t("rt_upstream")}</div><div class="setting-desc mono">${escapeHtml(c.upstream || "—")}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_listen")}</div><div class="setting-desc mono">${escapeHtml(c.listen || "—")}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_retry")}</div><div class="setting-desc mono">${c.retry_max_key_switches ?? "—"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_cooldown")}</div><div class="setting-desc mono">${escapeHtml(c.rate_limit_cooldown || "—")}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_encryption")}</div><div class="setting-desc mono">${c.key_encryption ? "on" : "off"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_async_logs")}</div><div class="setting-desc mono">${c.async_logs ? "on" : "off"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_metrics")}</div><div class="setting-desc mono">${c.metrics_enabled ? "metrics on" : "metrics off"} · ${c.gateway_rate_limit || 0}/min</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_cors")}</div><div class="setting-desc mono">${c.cors_configured ? "CORS set" : "CORS off"} · private ${c.allow_private_endpoints ? "allow" : "block"}</div></div></div>
+          <div class="setting-row"><div><div class="setting-title">${t("rt_access_keys")}</div><div class="setting-desc mono">${t("rt_access_keys_desc", { n: fmtNum(c.access_keys_count ?? 0) })}</div></div></div>
+          ${c.credentials_file ? `<div class="setting-row"><div><div class="setting-title">${t("rt_credentials")}</div><div class="setting-desc mono">${escapeHtml(c.credentials_file)}</div></div></div>` : ""}
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">环境变量</div></div>
+        <div class="panel-head"><div class="panel-title">${t("env_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li><span class="code">ADMIN_TOKEN</span> / <span class="code">GATEWAY_TOKEN</span> 留空则首次自动生成（禁止 change-me-*）</li>
-            <li><span class="code">KEY_ENCRYPTION_SECRET</span> 落盘 AES-GCM；留空则首次自动生成（data/key_encryption.secret）</li>
-            <li><span class="code">CORS_ORIGINS</span> 空=关闭 · *=全部 · 逗号白名单</li>
-            <li><span class="code">ALLOW_PRIVATE_ENDPOINTS</span> 自定义端点 SSRF 放行</li>
-            <li><span class="code">GATEWAY_RATE_LIMIT_PER_MIN</span> 网关 per-IP 限流</li>
+            <li>${t("env_help_1")}</li>
+            <li>${t("env_help_2")}</li>
+            <li>${t("env_help_3")}</li>
+            <li>${t("env_help_4")}</li>
+            <li>${t("env_help_5")}</li>
             <li><span class="code">METRICS_ENABLED</span> · <span class="code">ASYNC_LOGS</span></li>
             <li><span class="code">LOG_CLEANUP_*</span> / <span class="code">PROBE_*</span></li>
           </ul>
@@ -1810,66 +2445,66 @@ function pageAbout() {
       <div class="panel-body">
         <div class="about-kicker">OpenAI-compatible key pool gateway</div>
         <h2 class="about-title">somanyapikeys</h2>
-        <p class="about-lead">多端点、带优先级的 API Key 中转站。默认对接 NVIDIA Integrate API，也可接入任意 OpenAI 兼容上游。对客户端只暴露一个稳定入口，内部自动选 Key、换 Key、记日志。</p>
+        <p class="about-lead">${t("about_lead")}</p>
         <div class="about-actions">
-          ${githubLink("btn btn-secondary btn-sm github-link-about", "GitHub 仓库")}
+          ${githubLink("btn btn-secondary btn-sm github-link-about", t("about_github"))}
           <span class="muted mono" style="font-size:12px">${escapeHtml(GITHUB_URL.replace("https://", ""))}</span>
         </div>
       </div>
     </div>
     <div class="settings-grid">
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">核心能力</div></div>
+        <div class="panel-head"><div class="panel-title">${t("about_core_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li><strong>OpenAI 兼容代理</strong>：/v1/* 转发，支持流式 SSE。</li>
-            <li><strong>多 API 端点</strong>：系统预置 NVIDIA，可自定义任意 OpenAI 兼容 base URL。</li>
-            <li><strong>Key 绑定端点</strong>：导入时选择端点；探测与调度按 Key 所属端点访问。</li>
-            <li><strong>调度优先级</strong>：0–1000，数值越大越优先；同优先级内轮询。</li>
-            <li><strong>自动切换</strong>：限流 / 失效 / 额度用尽时换 Key 重试。</li>
-            <li><strong>探测</strong>：定时/手动校验，可自动禁用失效 Key。</li>
-            <li><strong>请求日志 + 调度日志</strong>：完整追溯每次选 Key 与上游结果。</li>
-            <li><strong>日志自动清理</strong>：可配置保留条数与间隔，防止数据库无限膨胀。</li>
-            <li><strong>模型探测 + 映射</strong>：拉取上游 /models；客户端 model 可改写为上游 id。</li>
+            <li>${t("about_core_1")}</li>
+            <li>${t("about_core_2")}</li>
+            <li>${t("about_core_3")}</li>
+            <li>${t("about_core_4")}</li>
+            <li>${t("about_core_5")}</li>
+            <li>${t("about_core_6")}</li>
+            <li>${t("about_core_7")}</li>
+            <li>${t("about_core_8")}</li>
+            <li>${t("about_core_9")}</li>
           </ul>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">推荐工作流</div></div>
+        <div class="panel-head"><div class="panel-title">${t("about_flow_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li>在「API 端点」确认或添加上游 base URL。</li>
-            <li>「导入」粘贴 Key，选择端点与优先级。</li>
-            <li>「探测」验证有效性，必要时开启自动禁用。</li>
-            <li>客户端使用「总览」中的访问密钥 + <span class="code">/v1</span> 调用（不是 Key列表里的上游 Key）。</li>
-            <li>出问题看「日志」。</li>
+            <li>${t("about_flow_1")}</li>
+            <li>${t("about_flow_2")}</li>
+            <li>${t("about_flow_3")}</li>
+            <li>${t("about_flow_4")}</li>
+            <li>${t("about_flow_5")}</li>
           </ul>
           <pre class="textarea about-code" style="min-height:auto;margin-top:12px;white-space:pre-wrap">from openai import OpenAI
 client = OpenAI(
     base_url="http://127.0.0.1:8080/v1",
-    api_key="sk-gw-…",  # 访问密钥，见「总览」页
+    api_key="sk-gw-…",  # ${t("about_code_comment")}
 )</pre>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">调度规则</div></div>
+        <div class="panel-head"><div class="panel-title">${t("about_sched_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li>仅选 enabled、端点 enabled、未冷却、非 invalid/exhausted 的 Key。</li>
-            <li>排序：优先级 DESC → 状态健康度 → 成功率 → 轮询。</li>
-            <li>单请求最多换 Key 次数由 <span class="code">RETRY_MAX_KEY_SWITCHES</span> 控制（默认 5）。</li>
-            <li>流式一旦写出响应头，不再中途换 Key。</li>
+            <li>${t("about_sched_1")}</li>
+            <li>${t("about_sched_2")}</li>
+            <li>${t("about_sched_3")}</li>
+            <li>${t("about_sched_4")}</li>
           </ul>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div class="panel-title">安全边界</div></div>
+        <div class="panel-head"><div class="panel-title">${t("about_sec_title")}</div></div>
         <div class="panel-body">
           <ul class="help-list">
-            <li>Key 明文存本地 SQLite，限制 <span class="code">data/</span> 权限。</li>
-            <li>列表与日志只展示 Key 前缀。</li>
-            <li>生产务必修改默认 Token；建议内网或 TLS。</li>
-            <li>自定义端点须为可信 OpenAI 兼容服务。</li>
+            <li>${t("about_sec_1")}</li>
+            <li>${t("about_sec_2")}</li>
+            <li>${t("about_sec_3")}</li>
+            <li>${t("about_sec_4")}</li>
           </ul>
         </div>
       </div>
@@ -1925,12 +2560,7 @@ async function render() {
       state.settings = await api("/admin/api/settings");
     }
   } catch (err) {
-    if (err.status === 401) {
-      state.token = "";
-      localStorage.removeItem(TOKEN_KEY);
-      renderLogin();
-      return;
-    }
+    if (!state.token) return; // 401: api() already cleared the token and rendered login
     toast(err.message, "err");
   }
 
@@ -1964,7 +2594,7 @@ async function render() {
     settings: pageSettings,
     about: pageAbout,
   };
-  $("#app").innerHTML = shell(titles[state.page] || "控制台", bodies[state.page]());
+  $("#app").innerHTML = shell(titles[state.page] || t("console"), bodies[state.page]());
   bindShell();
   bindPage();
 }
@@ -2007,11 +2637,11 @@ function bindPage() {
           state.revealedAdminToken = key;
         }
         if (!key) {
-          toast(lang === "en" ? "Empty token" : "密钥为空", "err");
+          toast(t("toast_empty_token"), "err");
           return;
         }
         await navigator.clipboard.writeText(key);
-        toast(lang === "en" ? "Copied" : "已复制");
+        toast(t("copied"));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2022,7 +2652,7 @@ function bindPage() {
       if (!key) return;
       try {
         await navigator.clipboard.writeText(key);
-        toast(lang === "en" ? "Copied" : "已复制");
+        toast(t("copied"));
       } catch {
         toast(key);
       }
@@ -2032,11 +2662,7 @@ function bindPage() {
       render();
     });
     $("#btn-admin-rotate")?.addEventListener("click", async () => {
-      const msg =
-        lang === "en"
-          ? "Rotate admin token? Current sessions (this browser will auto-update) and old logins will stop working."
-          : "确认轮换管理密钥？旧密钥立即失效；本浏览器会自动更新登录态，其他设备需重新登录。";
-      if (!confirm(msg)) return;
+      if (!confirm(t("confirm_rotate"))) return;
       try {
         const data = await api("/admin/api/admin-token/rotate", { method: "POST", body: "{}" });
         const newKey = data.key || "";
@@ -2049,7 +2675,7 @@ function bindPage() {
         } catch {
           /* ignore */
         }
-        toast(lang === "en" ? "Admin token rotated" : "管理密钥已轮换");
+        toast(t("toast_rotated"));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2064,7 +2690,7 @@ function bindPage() {
           body: JSON.stringify({ label, key: key || undefined }),
         });
         state.lastCreatedAccessKey = ak;
-        toast(lang === "en" ? "Access key created" : "访问密钥已创建");
+        toast(t("toast_ak_created"));
         await loadAccessKeys();
         render();
       } catch (err) {
@@ -2076,7 +2702,7 @@ function bindPage() {
       if (!k) return;
       try {
         await navigator.clipboard.writeText(k);
-        toast(lang === "en" ? "Copied" : "已复制");
+        toast(t("copied"));
       } catch {
         toast(k);
       }
@@ -2125,7 +2751,7 @@ function bindPage() {
             scheduleRevealHide(id);
           }
           await navigator.clipboard.writeText(key);
-          toast(lang === "en" ? "Copied" : "已复制");
+          toast(t("copied"));
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -2141,7 +2767,7 @@ function bindPage() {
             method: "PATCH",
             body: JSON.stringify({ rate_limit_per_min: rpm }),
           });
-          toast(lang === "en" ? `RPM set to ${rpm || "unlimited"}` : `RPM 已设为 ${rpm || "不限"}`);
+          toast(t("toast_rpm_set", { v: rpm || t("unlimited") }));
           await loadAccessKeys();
           render();
         } catch (err) {
@@ -2168,12 +2794,12 @@ function bindPage() {
     });
     document.querySelectorAll("[data-ak-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!confirm(lang === "en" ? "Delete this access key?" : "删除该访问密钥？")) return;
+        if (!confirm(t("confirm_del_ak"))) return;
         try {
           const delId = Number(btn.dataset.akDel);
           await api(`/admin/api/access-keys/${btn.dataset.akDel}`, { method: "DELETE" });
           if (state.revealedAccessKey?.id === delId) state.revealedAccessKey = null;
-          toast(lang === "en" ? "Deleted" : "已删除");
+          toast(t("deleted"));
           await loadAccessKeys();
           render();
         } catch (err) {
@@ -2201,10 +2827,10 @@ function bindPage() {
       state.offset = 0;
       render();
     });
-    let t;
+    let qTimer;
     $("#key-q")?.addEventListener("input", (e) => {
-      clearTimeout(t);
-      t = setTimeout(() => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(() => {
         state.filter.q = e.target.value.trim();
         state.offset = 0;
         render();
@@ -2245,11 +2871,11 @@ function bindPage() {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.prio);
         const k = state.keys.find((x) => x.id === id);
-        const v = prompt("设置优先级 (0-1000，越大越优先)", String(k?.priority ?? 100));
+        const v = prompt(t("prompt_priority"), String(k?.priority ?? 100));
         if (v == null) return;
         const p = parseInt(v, 10);
         if (Number.isNaN(p)) {
-          toast("无效数字", "err");
+          toast(t("invalid_number"), "err");
           return;
         }
         try {
@@ -2257,7 +2883,7 @@ function bindPage() {
             method: "PATCH",
             body: JSON.stringify({ priority: p }),
           });
-          toast(`优先级已设为 ${p}`);
+          toast(t("toast_priority_set", { p }));
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -2266,11 +2892,11 @@ function bindPage() {
     });
     document.querySelectorAll("[data-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!confirm("删除该 Key？")) return;
+        if (!confirm(t("confirm_del_key"))) return;
         try {
           await api(`/admin/api/keys/${btn.dataset.del}`, { method: "DELETE" });
           state.selected.delete(Number(btn.dataset.del));
-          toast("已删除");
+          toast(t("deleted"));
           await loadStats();
           render();
         } catch (err) {
@@ -2283,7 +2909,7 @@ function bindPage() {
         const id = Number(btn.dataset.keyTest);
         const key = (state.keys || []).find((k) => k.id === id);
         if (!key) {
-          toast("Key 不在当前页", "err");
+          toast(t("key_not_on_page"), "err");
           return;
         }
         openKeyTest(key);
@@ -2298,25 +2924,25 @@ function bindPage() {
         if (e.target.id === "key-test-backdrop") close();
       });
       $("#key-test-run")?.addEventListener("click", async () => {
-        const t = state.keyTest;
-        if (!t || t.running) return;
+        const kt = state.keyTest;
+        if (!kt || kt.running) return;
         const custom = ($("#key-test-model-custom")?.value || "").trim();
         const selected = ($("#key-test-model")?.value || "").trim();
         const model = custom || selected;
         const message = ($("#key-test-message")?.value || "").trim() || "ping";
         const maxTokens = Number($("#key-test-max-tokens")?.value || 64) || 64;
         if (!model) {
-          toast("请选择或输入模型", "err");
+          toast(t("select_or_enter_model"), "err");
           return;
         }
-        t.model = model;
-        t.message = message;
-        t.maxTokens = maxTokens;
-        t.running = true;
-        t.result = null;
+        kt.model = model;
+        kt.message = message;
+        kt.maxTokens = maxTokens;
+        kt.running = true;
+        kt.result = null;
         render();
         try {
-          const res = await api(`/admin/api/keys/${t.keyId}/test`, {
+          const res = await api(`/admin/api/keys/${kt.keyId}/test`, {
             method: "POST",
             body: JSON.stringify({
               model,
@@ -2325,13 +2951,13 @@ function bindPage() {
               update_status: true,
             }),
           });
-          state.keyTest = { ...t, running: false, result: res };
-          toast(res.ok ? `探测成功 · ${res.latency_ms}ms` : `探测失败 · ${res.status || res.status_code}`, res.ok ? "ok" : "err");
+          state.keyTest = { ...kt, running: false, result: res };
+          toast(res.ok ? t("toast_test_ok", { ms: res.latency_ms }) : t("toast_test_fail", { status: res.status || res.status_code }), res.ok ? "ok" : "err");
           await loadStats();
           await loadKeys();
           render();
         } catch (err) {
-          state.keyTest = { ...t, running: false, result: { ok: false, error_message: err.message, status: "error" } };
+          state.keyTest = { ...kt, running: false, result: { ok: false, error_message: err.message, status: "error" } };
           toast(err.message, "err");
           render();
         }
@@ -2362,7 +2988,7 @@ function bindPage() {
         .split(/[\n,;]+/)
         .map((s) => s.trim())
         .filter((s) => s && !s.startsWith("#")).length;
-      count.textContent = n ? `${n} 行待导入` : "";
+      count.textContent = n ? t("import_count", { n }) : "";
     };
     ta?.addEventListener("input", updateCount);
     $("#btn-import")?.addEventListener("click", async () => {
@@ -2371,11 +2997,11 @@ function bindPage() {
       const endpoint_id = Number($("#import-endpoint").value);
       const priority = parseInt($("#import-priority").value, 10);
       if (!keys.trim()) {
-        toast("请粘贴 Key", "err");
+        toast(t("paste_keys_first"), "err");
         return;
       }
       if (!endpoint_id) {
-        toast("请选择端点", "err");
+        toast(t("select_endpoint_first"), "err");
         return;
       }
       try {
@@ -2388,7 +3014,7 @@ function bindPage() {
             priority: Number.isNaN(priority) ? 100 : priority,
           }),
         });
-        toast(`导入完成：新增 ${res.inserted}，跳过 ${res.skipped}，无效 ${res.invalid} · P${res.priority}`);
+        toast(t("toast_import_done", { inserted: res.inserted, skipped: res.skipped, invalid: res.invalid, priority: res.priority }));
         ta.value = "";
         updateCount();
         await loadStats();
@@ -2403,7 +3029,7 @@ function bindPage() {
       const name = $("#ep-name").value.trim();
       const base_url = $("#ep-url").value.trim();
       if (!base_url) {
-        toast("请填写 Base URL", "err");
+        toast(t("base_url_required"), "err");
         return;
       }
       try {
@@ -2411,7 +3037,7 @@ function bindPage() {
           method: "POST",
           body: JSON.stringify({ name, base_url }),
         });
-        toast("端点已添加");
+        toast(t("toast_ep_added"));
         await loadEndpoints();
         await loadStats();
         render();
@@ -2437,10 +3063,10 @@ function bindPage() {
     });
     document.querySelectorAll("[data-ep-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!confirm("删除该端点？需先清空绑定 Key。")) return;
+        if (!confirm(t("confirm_del_ep"))) return;
         try {
           await api(`/admin/api/endpoints/${btn.dataset.epDel}`, { method: "DELETE" });
-          toast("已删除");
+          toast(t("deleted"));
           await loadStats();
           render();
         } catch (err) {
@@ -2465,14 +3091,14 @@ function bindPage() {
       try {
         await loadModelsPage();
         render();
-        toast("已刷新");
+        toast(t("toast_refreshed"));
       } catch (err) {
         toast(err.message, "err");
       }
     });
     $("#btn-models-discover")?.addEventListener("click", async () => {
       try {
-        toast("正在探测上游模型…");
+        toast(t("toast_discovering"));
         const body = state.modelsEndpointFilter
           ? { endpoint_id: Number(state.modelsEndpointFilter) }
           : { all: true };
@@ -2483,7 +3109,7 @@ function bindPage() {
         const ok = res.endpoints_ok ?? 0;
         const total = res.endpoints_total ?? 0;
         const errs = (res.results || []).filter((r) => r.error).map((r) => `${r.endpoint_name || r.endpoint_id}: ${r.error}`);
-        toast(errs.length ? `完成 ${ok}/${total} · ${errs[0]}` : `探测完成 ${ok}/${total} 端点`, errs.length ? "err" : "ok");
+        toast(errs.length ? t("toast_discover_partial", { ok, total, err: errs[0] }) : t("toast_discover_done", { ok, total }), errs.length ? "err" : "ok");
         await loadModelsPage();
         render();
       } catch (err) {
@@ -2492,11 +3118,11 @@ function bindPage() {
     });
     document.querySelectorAll("[data-map-from]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const t = $("#map-target");
-        if (t) t.value = btn.dataset.mapFrom || "";
+        const tgt = $("#map-target");
+        if (tgt) tgt.value = btn.dataset.mapFrom || "";
         const c = $("#map-client");
         if (c && !c.value) c.focus();
-        toast("已填入上游目标，请填写客户端 model");
+        toast(t("toast_map_from"));
       });
     });
     $("#btn-map-add")?.addEventListener("click", async () => {
@@ -2505,7 +3131,7 @@ function bindPage() {
       const endpoint_id = Number($("#map-endpoint")?.value || 0);
       const note = ($("#map-note")?.value || "").trim();
       if (!client_model || !target_model) {
-        toast("请填写客户端与上游 model", "err");
+        toast(t("map_fields_required"), "err");
         return;
       }
       try {
@@ -2513,7 +3139,7 @@ function bindPage() {
           method: "POST",
           body: JSON.stringify({ client_model, target_model, endpoint_id, note }),
         });
-        toast("映射已添加");
+        toast(t("toast_map_added"));
         await loadModelsPage();
         render();
       } catch (err) {
@@ -2523,7 +3149,7 @@ function bindPage() {
     $("#btn-map-import")?.addEventListener("click", async () => {
       const text = ($("#map-import-text")?.value || "").trim();
       if (!text) {
-        toast("请粘贴 CSV 行", "err");
+        toast(t("paste_csv_first"), "err");
         return;
       }
       try {
@@ -2531,7 +3157,7 @@ function bindPage() {
           method: "POST",
           body: JSON.stringify({ text }),
         });
-        toast(`导入完成：新增 ${res.inserted || 0} · 更新 ${res.updated || 0} · 无效 ${res.invalid || 0}`);
+        toast(t("toast_map_import_done", { inserted: res.inserted || 0, updated: res.updated || 0, invalid: res.invalid || 0 }));
         await loadModelsPage();
         render();
       } catch (err) {
@@ -2557,10 +3183,10 @@ function bindPage() {
     });
     document.querySelectorAll("[data-map-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!confirm("删除该映射？")) return;
+        if (!confirm(t("confirm_del_map"))) return;
         try {
           await api(`/admin/api/model-maps/${btn.dataset.mapDel}`, { method: "DELETE" });
-          toast("已删除");
+          toast(t("deleted"));
           await loadModelsPage();
           render();
         } catch (err) {
@@ -2638,19 +3264,19 @@ function bindPage() {
       const c = state.chat;
       const text = (c.input || "").trim();
       if (!text) {
-        toast(lang === "en" ? "Enter a message" : "请输入消息", "err");
+        toast(t("chat_enter_message"), "err");
         return;
       }
       if (!c.model) {
-        toast(lang === "en" ? "Select a model" : "请选择模型", "err");
+        toast(t("chat_select_model"), "err");
         return;
       }
       if (c.mode === "gateway" && !c.accessKeyId) {
-        toast(lang === "en" ? "Select an access key" : "请选择访问密钥", "err");
+        toast(t("chat_select_ak"), "err");
         return;
       }
       if (c.mode === "upstream" && !c.upstreamKeyId) {
-        toast(lang === "en" ? "Select an upstream key" : "请选择上游 Key", "err");
+        toast(t("chat_select_uk"), "err");
         return;
       }
 
@@ -2759,8 +3385,8 @@ function bindPage() {
                       const sub = document.querySelector(".chat-main .panel-sub");
                       if (sub && c.running) {
                         sub.textContent =
-                          `${c.messages.filter((m) => m.role !== "system").length} ${lang === "en" ? "messages" : "条消息"}` +
-                          (lang === "en" ? " · generating…" : " · 生成中…");
+                          `${c.messages.filter((m) => m.role !== "system").length} ${t("chat_messages")}` +
+                          t("chat_generating");
                       }
                       scrollChat();
                     }
@@ -2821,14 +3447,14 @@ function bindPage() {
             const content = extractAssistantText(data) || data?.raw || "";
             c.messages.push({
               role: "assistant",
-              content: content || (lang === "en" ? "(empty response)" : "（空响应）"),
+              content: content || t("chat_empty_response"),
               meta,
             });
           }
         }
       } catch (err) {
         if (err.name === "AbortError") {
-          toast(lang === "en" ? "Stopped" : "已停止");
+          toast(t("chat_stopped"));
           // keep partial assistant text
         } else {
           c.error = err.message || String(err);
@@ -2861,7 +3487,7 @@ function bindPage() {
           method: "PUT",
           body: JSON.stringify({ probe_enabled: next }),
         });
-        toast(next ? "已开启定时探测" : "已关闭定时探测");
+        toast(next ? t("toast_probe_on") : t("toast_probe_off"));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2874,7 +3500,7 @@ function bindPage() {
           method: "PUT",
           body: JSON.stringify({ probe_smart: next }),
         });
-        toast(next ? "已开启智能探测" : "已关闭智能探测（定时全量）");
+        toast(next ? t("toast_smart_on") : t("toast_smart_off"));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2887,7 +3513,7 @@ function bindPage() {
           method: "PUT",
           body: JSON.stringify({ probe_auto_disable: next }),
         });
-        toast(next ? "已开启自动禁用" : "已关闭自动禁用");
+        toast(next ? t("toast_autodisable_on") : t("toast_autodisable_off"));
         await loadStats();
         render();
       } catch (err) {
@@ -2900,7 +3526,7 @@ function bindPage() {
     $("#btn-interval-custom")?.addEventListener("click", () => {
       const v = ($("#interval-custom")?.value || "").trim();
       if (!v) {
-        toast("请输入间隔，例如 45m、2h 或 7d", "err");
+        toast(t("interval_required"), "err");
         return;
       }
       saveProbeInterval(v);
@@ -2961,7 +3587,7 @@ function bindPage() {
           method: "PUT",
           body: JSON.stringify({ log_cleanup_enabled: next }),
         });
-        toast(next ? "已开启日志自动清理" : "已关闭日志自动清理");
+        toast(next ? t("toast_cleanup_on") : t("toast_cleanup_off"));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -2974,7 +3600,7 @@ function bindPage() {
             method: "PUT",
             body: JSON.stringify({ log_cleanup_interval: btn.dataset.logInterval }),
           });
-          toast(`清理间隔已设为 ${normalizeInterval(state.settings.log_cleanup_interval)}`);
+          toast(t("toast_cleanup_interval_set", { v: normalizeInterval(state.settings.log_cleanup_interval) }));
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -2991,7 +3617,7 @@ function bindPage() {
               log_keep_schedule: Number(btn.dataset.keepSched),
             }),
           });
-          toast(`保留条数：请求 ${fmtNum(state.settings.log_keep_request)} / 调度 ${fmtNum(state.settings.log_keep_schedule)}`);
+          toast(t("toast_keep_set", { req: fmtNum(state.settings.log_keep_request), sched: fmtNum(state.settings.log_keep_schedule) }));
           render();
         } catch (err) {
           toast(err.message, "err");
@@ -3002,11 +3628,11 @@ function bindPage() {
       const req = Number(($("#keep-req-custom")?.value || "").trim());
       const sched = Number(($("#keep-sched-custom")?.value || "").trim());
       if (!Number.isFinite(req) || req < 100) {
-        toast("请求保留条数至少 100", "err");
+        toast(t("keep_req_min"), "err");
         return;
       }
       if (!Number.isFinite(sched) || sched < 100) {
-        toast("调度保留条数至少 100", "err");
+        toast(t("keep_sched_min"), "err");
         return;
       }
       try {
@@ -3014,7 +3640,7 @@ function bindPage() {
           method: "PUT",
           body: JSON.stringify({ log_keep_request: req, log_keep_schedule: sched }),
         });
-        toast(`保留条数：请求 ${fmtNum(state.settings.log_keep_request)} / 调度 ${fmtNum(state.settings.log_keep_schedule)}`);
+        toast(t("toast_keep_set", { req: fmtNum(state.settings.log_keep_request), sched: fmtNum(state.settings.log_keep_schedule) }));
         render();
       } catch (err) {
         toast(err.message, "err");
@@ -3022,11 +3648,11 @@ function bindPage() {
     });
     $("#btn-log-cleanup-now")?.addEventListener("click", async () => {
       try {
-        toast("正在清理…");
+        toast(t("toast_cleaning"));
         const res = await api("/admin/api/logs/cleanup", { method: "POST" });
         const delR = res.request_deleted ?? 0;
         const delS = res.schedule_deleted ?? 0;
-        toast(`清理完成：删除请求 ${fmtNum(delR)} · 调度 ${fmtNum(delS)}`);
+        toast(t("toast_cleanup_done", { req: fmtNum(delR), sched: fmtNum(delS) }));
         state.settings = await api("/admin/api/settings");
         render();
       } catch (err) {
@@ -3043,7 +3669,7 @@ async function saveProbeInterval(interval) {
       body: JSON.stringify({ probe_interval: interval }),
     });
     if (state.config) state.config.probe_interval = state.settings.probe_interval;
-    toast(`探测频率已设为 ${normalizeInterval(state.settings.probe_interval)}`);
+    toast(t("toast_interval_set", { v: normalizeInterval(state.settings.probe_interval) }));
     render();
   } catch (err) {
     toast(err.message, "err");
@@ -3055,19 +3681,19 @@ async function batchAction(action) {
   if (!ids.length) return;
   try {
     if (action === "probe") {
-      toast(`探测 ${ids.length} 个…`);
+      toast(t("toast_probing_n", { n: ids.length }));
       const res = await api("/admin/api/probe", {
         method: "POST",
         body: JSON.stringify({ ids }),
       });
-      toast(`完成 valid=${res.valid} invalid=${res.invalid} other=${res.other}`);
+      toast(t("toast_probe_result", { valid: res.valid, invalid: res.invalid, other: res.other }));
     } else {
-      if (action === "delete" && !confirm(`删除选中的 ${ids.length} 个 Key？`)) return;
+      if (action === "delete" && !confirm(t("confirm_del_selected", { n: ids.length }))) return;
       const res = await api("/admin/api/keys/batch", {
         method: "POST",
         body: JSON.stringify({ action, ids }),
       });
-      toast(`已处理 ${res.affected} 条`);
+      toast(t("toast_batch_done", { n: res.affected }));
       if (action === "delete") state.selected.clear();
     }
     await loadStats();
@@ -3079,12 +3705,12 @@ async function batchAction(action) {
 
 async function runProbeAll() {
   try {
-    toast("全量探测已开始…");
+    toast(t("toast_probe_all_started"));
     const res = await api("/admin/api/probe", {
       method: "POST",
       body: JSON.stringify({ all: true }),
     });
-    toast(`探测完成：valid ${res.valid} / invalid ${res.invalid} / other ${res.other}`);
+    toast(t("toast_probe_all_done", { valid: res.valid, invalid: res.invalid, other: res.other }));
     await refreshAll(false);
     render();
   } catch (err) {
@@ -3107,7 +3733,7 @@ async function exportKeys() {
     a.download = "apikeys.txt";
     a.click();
     URL.revokeObjectURL(a.href);
-    toast("已导出");
+    toast(t("toast_exported"));
   } catch (err) {
     toast(err.message, "err");
   }
@@ -3174,16 +3800,10 @@ async function loadSchedLogs() {
 async function refreshAll(showToast) {
   try {
     await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
-    if (showToast) toast("已刷新");
+    if (showToast) toast(t("toast_refreshed"));
     if (showToast) render();
   } catch (err) {
-    if (err.status === 401) {
-      state.token = "";
-      localStorage.removeItem(TOKEN_KEY);
-      renderLogin();
-      toast("登录已失效", "err");
-      return;
-    }
+    // 401 is handled centrally in api(); err.message already says the session expired.
     toast(err.message, "err");
   }
 }
@@ -3193,13 +3813,7 @@ async function bootApp() {
     await Promise.all([loadStats(), loadConfig(), loadEndpoints()]);
     render();
   } catch (err) {
-    if (err.status === 401) {
-      state.token = "";
-      localStorage.removeItem(TOKEN_KEY);
-      renderLogin();
-      toast("Token 无效", "err");
-      return;
-    }
+    // 401 is handled centrally in api() (token cleared + login rendered).
     toast(err.message, "err");
     renderLogin();
   }
