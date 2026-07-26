@@ -43,6 +43,8 @@ INSERT INTO request_logs (
 				`UPDATE access_keys SET tokens_used = tokens_used + ? WHERE id = ?`,
 				l.TotalTokens, *l.AccessKeyID)
 		}
+		// Day rollup so the dashboard series survives log trim.
+		s.bumpDailyUsageLocked(ctx, l)
 	}
 	return err
 }
@@ -218,6 +220,9 @@ func (s *Store) TrimLogs(ctx context.Context, opts TrimLogsOpts) (*TrimLogsResul
 	}
 
 	res := &TrimLogsResult{RequestKept: keepReq, ScheduleKept: keepSched}
+
+	// daily_usage is maintained on insert (and seeded once from retained logs
+	// at migrate). Do NOT re-aggregate here — that would double-count.
 
 	deleted, err := s.trimTable(ctx, "request_logs", keepReq, 2000)
 	if err != nil {

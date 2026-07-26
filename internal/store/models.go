@@ -196,3 +196,36 @@ type ModelMap struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
+
+// DailyUsage is one day × model × endpoint × access_key bucket.
+type DailyUsage struct {
+	Day              string `json:"day"` // YYYY-MM-DD UTC
+	Model            string `json:"model"`
+	EndpointID       int64  `json:"endpoint_id"`
+	AccessKeyID      int64  `json:"access_key_id"`
+	Requests         int64  `json:"requests"`
+	Successes        int64  `json:"successes"`
+	Failures         int64  `json:"failures"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}
+
+// DailyUsageFilter selects rows for the dashboard / API.
+type DailyUsageFilter struct {
+	Days        int    // lookback window; default 30, max 366
+	Model       string // exact model filter; empty = all
+	EndpointID  *int64
+	AccessKeyID *int64
+}
+
+// DailyUsageSeries is one day of rolled-up totals for charts.
+type DailyUsageSeries struct {
+	Day              string `json:"day"`
+	Requests         int64  `json:"requests"`
+	Successes        int64  `json:"successes"`
+	Failures         int64  `json:"failures"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}

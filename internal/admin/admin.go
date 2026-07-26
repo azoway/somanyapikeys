@@ -78,6 +78,10 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/logs/requests", a.listRequestLogs)
 	mux.HandleFunc("GET /admin/api/logs/schedule", a.listScheduleLogs)
 
+	// Daily usage rollups (insert-time buckets; survive log trimming)
+	mux.HandleFunc("GET /admin/api/usage/series", a.usageSeries)
+	mux.HandleFunc("GET /admin/api/usage/daily", a.usageDaily)
+
 	mux.HandleFunc("GET /admin/api/models", a.listDiscoveredModels)
 	mux.HandleFunc("POST /admin/api/models/discover", a.discoverModels)
 	mux.HandleFunc("GET /admin/api/model-maps", a.listModelMaps)

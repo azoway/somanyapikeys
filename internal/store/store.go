@@ -259,7 +259,13 @@ CREATE INDEX IF NOT EXISTS idx_model_maps_client ON model_maps(client_model);
 	if err := s.EnsureAccessKeysSchema(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureDailyUsageSchema(ctx); err != nil {
+		return err
+	}
 	if err := s.seedTokenTotals(ctx); err != nil {
+		return err
+	}
+	if err := s.seedDailyUsageFromLogs(ctx); err != nil {
 		return err
 	}
 	return s.seedDefaultEndpoint(ctx)

@@ -115,6 +115,12 @@ const I18N = {
     dash_tokens_sub: "仅解析到 usage 的请求 · 流式默认注入 include_usage",
     th_reqs: "请求",
     dash_no_usage: "暂无 usage 样本。",
+    dash_trend_title: "最近 30 天用量趋势",
+    dash_trend_sub: "UTC 日 · 30 天 Σ {reqs} 请求 · {tokens} tokens",
+    dash_trend_requests: "请求数",
+    dash_trend_tokens: "Token 数",
+    dash_trend_empty: "最近 30 天暂无用量",
+    dash_trend_tip: "{day} · 请求 {reqs}（成功 {ok} / 失败 {fail}）· tokens {tokens}",
     // keys panel (dashboard)
     keys_panel_title: "密钥",
     keys_panel_sub: "管理「访问密钥」（客户端 /v1）与「管理密钥」（登录控制台）。上游厂商 Key 仍在 Key 列表。",
@@ -510,6 +516,12 @@ const I18N = {
     dash_tokens_sub: "Parsed upstream usage only · stream injects include_usage by default",
     th_reqs: "Reqs",
     dash_no_usage: "No usage samples yet.",
+    dash_trend_title: "30-day usage trend",
+    dash_trend_sub: "UTC days · 30d Σ {reqs} requests · {tokens} tokens",
+    dash_trend_requests: "Requests",
+    dash_trend_tokens: "Tokens",
+    dash_trend_empty: "No usage in the last 30 days",
+    dash_trend_tip: "{day} · {reqs} requests ({ok} ok / {fail} failed) · {tokens} tokens",
     // keys panel (dashboard)
     keys_panel_title: "Keys",
     keys_panel_sub: "Client access keys (/v1) and admin login token. Upstream provider keys stay under Key list.",
@@ -850,6 +862,8 @@ const state = {
   modelMaps: [],
   accessKeys: [],
   accessTotal: 0,
+  usageSeries: [], // 30-day daily rollup for the dashboard trend chart
+
   modelsEndpointFilter: "",
   modelsQuery: "",
   lastCreatedAccessKey: null, // full secret after create
@@ -1217,6 +1231,121 @@ function bindShell() {
 
 /* ── Pages ── */
 
+// Compact axis-tick numbers (1284 → 1.3K). Chart ticks only; tables keep fmtNum.
+function fmtCompact(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "K";
+  return String(n);
+}
+
+// Round a max up to a clean tick value (1/2/5 × 10^k) so gridline labels stay round.
+function niceCeil(v) {
+  if (v <= 0) return 1;
+  const pow = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 5, 10]) {
+    if (m * pow >= v) return m * pow;
+  }
+  return 10 * pow;
+}
+
+// One hand-drawn SVG mini chart for the 30-day trend. Requests and tokens live
+// on different scales, so each measure gets its own chart (never a dual axis).
+// mode "bars" = column chart, "line" = 2px line + 10% area wash + end dot.
+function usageMiniChart(series, valueOf, color, mode) {
+  const W = 600, H = 150;
+  const padL = 44, padR = 10, padT = 10, padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = series.length;
+  const slot = plotW / Math.max(n, 1);
+  const maxRaw = Math.max(...series.map(valueOf), 0);
+  const yMax = niceCeil(maxRaw);
+  const y = (v) => padT + plotH - (v / yMax) * plotH;
+  const xMid = (i) => padL + slot * i + slot / 2;
+
+  // recessive grid: baseline + two hairlines with round tick labels
+  const gridVals = [yMax / 2, yMax];
+  let grid = `<line x1="${padL}" y1="${y(0)}" x2="${W - padR}" y2="${y(0)}" class="chart-axis"/>`;
+  for (const gv of gridVals) {
+    grid += `<line x1="${padL}" y1="${y(gv)}" x2="${W - padR}" y2="${y(gv)}" class="chart-grid"/>
+      <text x="${padL - 6}" y="${y(gv) + 3.5}" class="chart-tick" text-anchor="end">${fmtCompact(gv)}</text>`;
+  }
+
+  // sparse x labels: 30 points would collide, so label every 7th day + the last
+  let xLabels = "";
+  for (let i = 0; i < n; i++) {
+    if (i % 7 !== 0 && i !== n - 1) continue;
+    if (i !== n - 1 && n - 1 - i < 4) continue; // avoid crowding the last label
+    xLabels += `<text x="${xMid(i)}" y="${H - 6}" class="chart-tick" text-anchor="middle">${escapeHtml((series[i].day || "").slice(5))}</text>`;
+  }
+
+  let marks = "";
+  if (mode === "bars") {
+    const barW = Math.min(Math.max(slot - 2, 1), 24); // 2px surface gap, ≤24px thick
+    for (let i = 0; i < n; i++) {
+      const v = valueOf(series[i]);
+      if (v <= 0) continue;
+      const h = Math.max(y(0) - y(v), 1);
+      const r = Math.min(2, barW / 2, h); // rounded data-end, square baseline
+      const x0 = xMid(i) - barW / 2;
+      const yTop = y(0) - h;
+      marks += `<path d="M${x0} ${y(0)} V${yTop + r} Q${x0} ${yTop} ${x0 + r} ${yTop} H${x0 + barW - r} Q${x0 + barW} ${yTop} ${x0 + barW} ${yTop + r} V${y(0)} Z" style="fill:${color}"/>`;
+    }
+  } else {
+    const pts = series.map((s, i) => `${xMid(i)},${y(valueOf(s))}`);
+    marks = `<polygon points="${padL + slot / 2},${y(0)} ${pts.join(" ")} ${xMid(n - 1)},${y(0)}" style="fill:${color};opacity:.1"/>
+      <polyline points="${pts.join(" ")}" style="stroke:${color}" class="chart-line"/>
+      <circle cx="${xMid(n - 1)}" cy="${y(valueOf(series[n - 1]))}" r="4" style="fill:${color}" class="chart-dot"/>`;
+  }
+
+  // full-height hover targets: one per day, native tooltip carries the readout
+  let hover = "";
+  for (let i = 0; i < n; i++) {
+    const s = series[i];
+    const tip = t("dash_trend_tip", {
+      day: s.day,
+      reqs: fmtNum(s.requests),
+      ok: fmtNum(s.successes),
+      fail: fmtNum(s.failures),
+      tokens: fmtNum(s.total_tokens),
+    });
+    hover += `<rect x="${padL + slot * i}" y="${padT}" width="${slot}" height="${plotH}" fill="transparent"><title>${escapeHtml(tip)}</title></rect>`;
+  }
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="usage-chart" role="img">${grid}${marks}${xLabels}${hover}</svg>`;
+}
+
+function usageTrendPanel() {
+  const series = state.usageSeries || [];
+  const sumReq = series.reduce((a, s) => a + (s.requests || 0), 0);
+  const sumTok = series.reduce((a, s) => a + (s.total_tokens || 0), 0);
+  const body =
+    !series.length || (sumReq === 0 && sumTok === 0)
+      ? `<div class="empty" style="padding:28px 0"><div class="empty-title">${t("dash_trend_empty")}</div></div>`
+      : `<div class="usage-trend">
+          <div class="usage-trend-chart">
+            <div class="usage-trend-label"><span class="usage-key" style="background:var(--info)"></span>${t("dash_trend_requests")}</div>
+            ${usageMiniChart(series, (s) => s.requests || 0, "var(--info)", "bars")}
+          </div>
+          <div class="usage-trend-chart">
+            <div class="usage-trend-label"><span class="usage-key" style="background:var(--accent)"></span>${t("dash_trend_tokens")}</div>
+            ${usageMiniChart(series, (s) => s.total_tokens || 0, "var(--accent)", "line")}
+          </div>
+        </div>`;
+  return `
+      <section class="panel dash-panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">${t("dash_trend_title")}</div>
+            <div class="panel-sub">${t("dash_trend_sub", { reqs: fmtNum(sumReq), tokens: fmtNum(sumTok) })}</div>
+          </div>
+        </div>
+        <div class="panel-body">${body}</div>
+      </section>`;
+}
+
 function pageDashboard() {
   const s = state.stats || {};
   const cards = [
@@ -1299,6 +1428,8 @@ function pageDashboard() {
             .join("")}
         </div>
       </section>
+
+      ${usageTrendPanel()}
 
       <div class="dash-split">
         <section class="panel dash-panel">
@@ -2676,6 +2807,9 @@ async function render() {
     if (state.page === "dashboard" || state.page === "chat") {
       if (!commit(await loadAccessKeys())) return;
     }
+    if (state.page === "dashboard") {
+      if (!commit(await loadUsageSeries())) return;
+    }
     if (state.page === "chat") {
       // upstream mode needs pool keys; keep list fresh without resetting chat state
       if (state.chat?.mode === "upstream" || !(state.keys || []).length) {
@@ -3984,6 +4118,10 @@ async function loadEndpoints() {
 async function loadAccessKeys() {
   const data = await api("/admin/api/access-keys?limit=100");
   return { accessKeys: data.items || [], accessTotal: data.total || 0 };
+}
+async function loadUsageSeries() {
+  const data = await api("/admin/api/usage/series?days=30");
+  return { usageSeries: data.items || [] };
 }
 async function loadModelsPage() {
   const p = new URLSearchParams();

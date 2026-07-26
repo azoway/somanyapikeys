@@ -10,6 +10,12 @@ import (
 	"github.com/azoway/somanyapikeys/internal/store"
 )
 
+// dailyUsageKeepDays bounds the daily_usage rollup table. Fixed rather than a
+// setting: at one year of retained chart data plus margin, the table stays tiny
+// (rows = days × models × endpoints × access keys), so a knob would only add
+// surface area.
+const dailyUsageKeepDays = 400
+
 // Worker periodically trims request_logs / schedule_logs to configured keep limits.
 type Worker struct {
 	Store *store.Store
@@ -188,6 +194,15 @@ func (w *Worker) Run(ctx context.Context) (*store.TrimLogsResult, error) {
 			w.Log.Error("log cleanup failed", "err", err)
 		}
 		return nil, err
+	}
+	// Bound the daily_usage rollup alongside the log trim. Failure here must
+	// not fail the pass — the trim already succeeded.
+	if n, err := w.Store.PurgeDailyUsageOlderThan(ctx, dailyUsageKeepDays); err != nil {
+		if w.Log != nil {
+			w.Log.Warn("daily_usage purge failed", "err", err)
+		}
+	} else if n > 0 && w.Log != nil {
+		w.Log.Info("daily_usage purge", "deleted", n, "keep_days", dailyUsageKeepDays)
 	}
 	w.lastRunAt.Store(time.Now().UTC().UnixNano())
 	if res != nil {
