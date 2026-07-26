@@ -12,6 +12,7 @@ import (
 	"github.com/azoway/somanyapikeys/internal/keypool"
 	"github.com/azoway/somanyapikeys/internal/logclean"
 	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/probe"
 	"github.com/azoway/somanyapikeys/internal/runtimecfg"
 	"github.com/azoway/somanyapikeys/internal/store"
@@ -23,6 +24,7 @@ type API struct {
 	Probe     *probe.Worker
 	LogClean  *logclean.Worker
 	ModelSync *modelsync.Discoverer
+	Notify    *notify.Notifier
 	Config    *config.Config
 	// Proxy is the full /v1 stack (auth + rate limit + proxy.Handler).
 	// Used by admin chat to exercise the real client path with a selected access key.
@@ -56,6 +58,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/api/chat/completions", a.chatCompletions)
 	mux.HandleFunc("GET /admin/api/settings", a.getSettings)
 	mux.HandleFunc("PUT /admin/api/settings", a.putSettings)
+	mux.HandleFunc("POST /admin/api/webhook/test", a.testWebhook)
 	mux.HandleFunc("POST /admin/api/logs/cleanup", a.runLogCleanup)
 	mux.HandleFunc("GET /admin/api/config", a.publicConfig)
 
@@ -133,6 +136,11 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		out["log_keep_request"] = a.LogClean.KeepRequest()
 		out["log_keep_schedule"] = a.LogClean.KeepSchedule()
 	}
+	if a.Notify != nil {
+		out["webhook_enabled"] = a.Notify.Enabled()
+		out["webhook_url"] = a.Notify.URL()
+		out["webhook_format"] = a.Notify.Format()
+	}
 	writeJSON(w, 200, out)
 }
 
@@ -157,6 +165,7 @@ func (a *API) runtime() *runtimecfg.Manager {
 			Probe:    a.Probe,
 			Pool:     a.Pool,
 			LogClean: a.LogClean,
+			Notify:   a.Notify,
 			Cfg:      a.Config,
 		}
 	})

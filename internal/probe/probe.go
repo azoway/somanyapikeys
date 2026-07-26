@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/store"
 )
 
@@ -31,6 +32,9 @@ type Worker struct {
 	Concurrency int
 	Timeout     time.Duration
 	Log         *slog.Logger
+	// Notify posts a webhook alert when a full probe batch fails too often
+	// (nil-safe; see failRateThreshold).
+	Notify *notify.Notifier
 
 	enabled  atomic.Bool
 	running  atomic.Bool
@@ -196,7 +200,39 @@ func (w *Worker) runKeys(ctx context.Context, keys []store.APIKey) (*RunResult, 
 	wg.Wait()
 	_ = w.Store.MarkProbeFinished(ctx)
 	w.log().Info("probe finished", "total", res.Total, "valid", res.Valid, "invalid", res.Invalid, "other", res.Other)
+	w.notifyFailRate(res)
 	return res, nil
+}
+
+// Probe-batch failure-rate alert thresholds. Hardcoded on purpose: 50% is a
+// conservative starting point (an upstream incident or expired account block
+// usually kills far more), and the minimum batch size keeps a 1-of-2 blip from
+// paging anyone. Promote to settings if operators need tuning.
+const (
+	failRateThreshold = 0.5
+	failRateMinBatch  = 3
+)
+
+func (w *Worker) notifyFailRate(res *RunResult) {
+	if w.Notify == nil || !w.Notify.Enabled() || res.Total < failRateMinBatch {
+		return
+	}
+	failed := res.Total - res.Valid
+	rate := float64(failed) / float64(res.Total)
+	if rate < failRateThreshold {
+		return
+	}
+	w.Notify.Notify(notify.Event{
+		Type:    notify.EventProbeFailRate,
+		Title:   "Probe batch failure rate high",
+		Message: fmt.Sprintf("%d of %d probed keys failed (%.0f%%)", failed, res.Total, rate*100),
+		Fields: []notify.Field{
+			{Name: "total", Value: fmt.Sprintf("%d", res.Total)},
+			{Name: "valid", Value: fmt.Sprintf("%d", res.Valid)},
+			{Name: "invalid", Value: fmt.Sprintf("%d", res.Invalid)},
+			{Name: "other", Value: fmt.Sprintf("%d", res.Other)},
+		},
+	})
 }
 
 // ChatTestOpts configures a single-key interactive chat probe.

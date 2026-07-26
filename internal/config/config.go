@@ -78,6 +78,11 @@ type Config struct {
 	StreamIncludeUsage bool
 	// ProbeSmart skips recently-valid keys and rechecks problem keys sooner on scheduled runs.
 	ProbeSmart bool
+	// Webhook alerting (key auto-disabled, pool exhausted, probe failure spike).
+	// Env values are boot defaults; runtime settings override them (runtimecfg).
+	WebhookEnabled bool
+	WebhookURL     string
+	WebhookFormat  string // generic | feishu | wecom | telegram (validated in runtimecfg)
 	// TrustedProxies: CIDRs/IPs whose X-Forwarded-For is honored (default loopback).
 	TrustedProxies []string
 	// AdminMaxFailPerMin / AdminFailBlock: per-IP brake on wrong admin tokens (0=off).
@@ -143,6 +148,9 @@ func Load() (*Config, error) {
 		AsyncLogs:          envBool("ASYNC_LOGS", true),
 		StreamIncludeUsage: envBool("STREAM_INCLUDE_USAGE", true),
 		ProbeSmart:         envBool("PROBE_SMART", true),
+		WebhookEnabled:     envBool("WEBHOOK_ENABLED", false),
+		WebhookURL:         strings.TrimSpace(env("WEBHOOK_URL", "")),
+		WebhookFormat:      strings.TrimSpace(env("WEBHOOK_FORMAT", "generic")),
 		TrustedProxies:     envCSV("TRUSTED_PROXIES", "127.0.0.0/8,::1/128"),
 		AdminMaxFailPerMin: envInt("ADMIN_MAX_FAIL_PER_MIN", 10),
 		AdminFailBlock:     envDuration("ADMIN_FAIL_BLOCK", 5*time.Minute),

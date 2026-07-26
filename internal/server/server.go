@@ -16,6 +16,7 @@ import (
 	"github.com/azoway/somanyapikeys/internal/logclean"
 	"github.com/azoway/somanyapikeys/internal/metrics"
 	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/probe"
 	"github.com/azoway/somanyapikeys/internal/proxy"
 	"github.com/azoway/somanyapikeys/internal/ratelimit"
@@ -32,6 +33,7 @@ type Options struct {
 	ModelSync *modelsync.Discoverer
 	Logs      proxy.LogSink
 	Metrics   *metrics.Registry
+	Notify    *notify.Notifier
 	WebFS     fs.FS
 	Log       *slog.Logger
 	// HTTPClient is the shared upstream client. Required so the connection
@@ -57,6 +59,7 @@ func New(opts Options) http.Handler {
 		Store:                     opts.Store,
 		Logs:                      opts.Logs,
 		Metrics:                   opts.Metrics,
+		Notify:                    opts.Notify,
 		MaxSwitch:                 opts.Config.RetryMaxKeySwitches,
 		CapacitySameKeyRetries:    opts.Config.CapacitySameKeyRetries,
 		CapacityRetryBase:         opts.Config.CapacityRetryBase,
@@ -131,6 +134,7 @@ func New(opts Options) http.Handler {
 		Probe:     opts.Probe,
 		LogClean:  opts.LogClean,
 		ModelSync: opts.ModelSync,
+		Notify:    opts.Notify,
 		Config:    opts.Config,
 		// Full /v1 stack so admin chat exercises real client path (access key + pool).
 		Proxy: proxyHandler,
@@ -316,6 +320,6 @@ var _ http.Flusher = (*statusWriter)(nil)
 // RestoreRuntimeSettings seeds live workers from env defaults plus stored
 // overrides. Delegates to runtimecfg so the admin PUT path shares the keys,
 // bounds, and duration parsing.
-func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.Pool, pr *probe.Worker, lc *logclean.Worker, cfg *config.Config) {
-	(&runtimecfg.Manager{Store: st, Probe: pr, Pool: pool, LogClean: lc, Cfg: cfg}).Restore(ctx)
+func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.Pool, pr *probe.Worker, lc *logclean.Worker, nt *notify.Notifier, cfg *config.Config) {
+	(&runtimecfg.Manager{Store: st, Probe: pr, Pool: pool, LogClean: lc, Notify: nt, Cfg: cfg}).Restore(ctx)
 }

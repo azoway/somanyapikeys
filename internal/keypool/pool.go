@@ -2,10 +2,12 @@ package keypool
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/store"
 )
 
@@ -24,10 +26,18 @@ type Pool struct {
 	store *store.Store
 	cfg   Config
 	rr    atomic.Uint64
+	// notify is optional (nil-safe on every call); set via SetNotifier at wiring time.
+	notify *notify.Notifier
 }
 
 func New(st *store.Store, cfg Config) *Pool {
 	return &Pool{store: st, cfg: cfg}
+}
+
+// SetNotifier attaches the webhook notifier for key auto-disable alerts.
+// Called once at assembly before serving; nil disables notifications.
+func (p *Pool) SetNotifier(n *notify.Notifier) {
+	p.notify = n
 }
 
 func (p *Pool) SetAutoDisable(v bool) {
@@ -238,13 +248,17 @@ func (p *Pool) RecordFailure(ctx context.Context, id int64, cr ClassifyResult) e
 			until = &t
 		}
 	}
-	return p.store.ApplyOutcome(ctx, id, store.KeyOutcome{
+	err := p.store.ApplyOutcome(ctx, id, store.KeyOutcome{
 		Status:        cr.Status,
 		LastError:     cr.Message,
 		CooldownUntil: until,
 		Success:       false,
 		Disable:       disable,
 	})
+	if err == nil && disable {
+		p.notifyDisabled(ctx, id, cr)
+	}
+	return err
 }
 
 func (p *Pool) RecordProbe(ctx context.Context, id int64, cr ClassifyResult, ok bool) error {
@@ -267,13 +281,47 @@ func (p *Pool) RecordProbe(ctx context.Context, id int64, cr ClassifyResult, ok 
 	if ok {
 		status = store.StatusValid
 	}
-	return p.store.ApplyOutcome(ctx, id, store.KeyOutcome{
+	err := p.store.ApplyOutcome(ctx, id, store.KeyOutcome{
 		Status:        status,
 		LastError:     cr.Message,
 		CooldownUntil: until,
 		Success:       ok,
 		Disable:       disable,
 		Probed:        true,
+	})
+	if err == nil && disable {
+		p.notifyDisabled(ctx, id, cr)
+	}
+	return err
+}
+
+// notifyDisabled emits a webhook event after a key was auto-disabled. The
+// notifier dedupes per key id, so a key repeatedly classified invalid within
+// the cooldown window alerts once.
+func (p *Pool) notifyDisabled(ctx context.Context, id int64, cr ClassifyResult) {
+	if p.notify == nil || !p.notify.Enabled() {
+		return
+	}
+	fields := []notify.Field{
+		{Name: "key_id", Value: fmt.Sprintf("%d", id)},
+		{Name: "status", Value: cr.Status},
+	}
+	// Best-effort enrichment; the alert is still useful without it.
+	if k, err := p.store.GetKey(ctx, id); err == nil && k != nil {
+		fields = append(fields,
+			notify.Field{Name: "key_prefix", Value: k.KeyPrefix},
+			notify.Field{Name: "endpoint", Value: k.EndpointURL},
+		)
+	}
+	if cr.Message != "" {
+		fields = append(fields, notify.Field{Name: "error", Value: cr.Message})
+	}
+	p.notify.Notify(notify.Event{
+		Type:      notify.EventKeyDisabled,
+		Title:     "API key auto-disabled",
+		Message:   fmt.Sprintf("key #%d was auto-disabled (%s)", id, cr.Status),
+		Fields:    fields,
+		DedupeKey: fmt.Sprintf("key:%d", id),
 	})
 }
 

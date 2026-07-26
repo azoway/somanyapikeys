@@ -15,6 +15,7 @@ import (
 	"github.com/azoway/somanyapikeys/internal/logclean"
 	"github.com/azoway/somanyapikeys/internal/metrics"
 	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/probe"
 	"github.com/azoway/somanyapikeys/internal/proxy"
 	"github.com/azoway/somanyapikeys/internal/ratelimit"
@@ -125,6 +126,12 @@ func main() {
 	// destination IPs on every connection and redirect, catching DNS rebinding
 	// that create-time endpoint validation cannot see.
 	client := proxy.NewGuardedHTTPClient(cfg.UpstreamResponseHeaderTimeout, cfg.GlobalUpstreamMaxConns, st.OutboundAddrGuard())
+
+	// Webhook alerting shares the guarded client so posts obey the same
+	// private-network (SSRF) dial policy as upstream calls.
+	nt := notify.New(client, log)
+	pool.SetNotifier(nt)
+
 	pr := &probe.Worker{
 		Store:       st,
 		Pool:        pool,
@@ -134,6 +141,7 @@ func main() {
 		Concurrency: cfg.ProbeConcurrency,
 		Timeout:     cfg.ProbeTimeout,
 		Log:         log,
+		Notify:      nt,
 	}
 	pr.SetInterval(cfg.ProbeInterval)
 
@@ -160,7 +168,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	server.RestoreRuntimeSettings(ctx, st, pool, pr, lc, cfg)
+	server.RestoreRuntimeSettings(ctx, st, pool, pr, lc, nt, cfg)
 	pr.Start(ctx)
 	lc.Start(ctx)
 
@@ -175,6 +183,7 @@ func main() {
 		ModelSync:  ms,
 		Logs:       asyncLogs,
 		Metrics:    reg,
+		Notify:     nt,
 		WebFS:      webFS,
 		Log:        log,
 		HTTPClient: client,

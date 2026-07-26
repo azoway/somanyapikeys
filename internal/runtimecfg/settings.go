@@ -7,12 +7,14 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/azoway/somanyapikeys/internal/config"
 	"github.com/azoway/somanyapikeys/internal/keypool"
 	"github.com/azoway/somanyapikeys/internal/logclean"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/probe"
 	"github.com/azoway/somanyapikeys/internal/store"
 )
@@ -29,6 +31,9 @@ const (
 	KeyLogKeepRequest     = "log_keep_request"
 	KeyLogKeepSchedule    = "log_keep_schedule"
 	KeyLogCleanupLastAt   = "log_cleanup_last_at"
+	KeyWebhookEnabled     = "webhook_enabled"
+	KeyWebhookURL         = "webhook_url"
+	KeyWebhookFormat      = "webhook_format"
 )
 
 // Bounds accepted for runtime settings, enforced identically on boot restore
@@ -52,6 +57,7 @@ type Manager struct {
 	Probe    *probe.Worker
 	Pool     *keypool.Pool
 	LogClean *logclean.Worker
+	Notify   *notify.Notifier
 	Cfg      *config.Config
 
 	// mu serializes Apply: the keep values are read from the live workers and
@@ -71,6 +77,9 @@ type Patch struct {
 	LogCleanupInterval *string
 	LogKeepRequest     *int
 	LogKeepSchedule    *int
+	WebhookEnabled     *bool
+	WebhookURL         *string
+	WebhookFormat      *string
 }
 
 // ValidationError marks a rejected patch value (maps to HTTP 400).
@@ -118,6 +127,25 @@ func (m *Manager) Restore(ctx context.Context) {
 	if m.Pool != nil {
 		if v, ok := m.boolMeta(ctx, KeyProbeAutoDisable); ok {
 			m.Pool.SetAutoDisable(v)
+		}
+	}
+	if m.Notify != nil {
+		if m.Cfg != nil {
+			m.Notify.SetFormat(normalizeFormat(m.Cfg.WebhookFormat))
+			m.Notify.SetURL(m.Cfg.WebhookURL)
+			m.Notify.SetEnabled(m.Cfg.WebhookEnabled)
+		}
+		// Stored URL is applied without re-validating: boot may run offline
+		// (DNS check would fail closed) and the guarded outbound HTTP client
+		// enforces the private-network policy again at dial time anyway.
+		if v, _ := m.Store.GetMeta(ctx, KeyWebhookFormat); v != "" && notify.ValidFormat(v) {
+			m.Notify.SetFormat(v)
+		}
+		if v, _ := m.Store.GetMeta(ctx, KeyWebhookURL); v != "" {
+			m.Notify.SetURL(v)
+		}
+		if v, ok := m.boolMeta(ctx, KeyWebhookEnabled); ok {
+			m.Notify.SetEnabled(v)
 		}
 	}
 	if m.LogClean == nil {
@@ -183,6 +211,42 @@ func (m *Manager) Apply(ctx context.Context, p Patch) error {
 	if p.LogKeepSchedule != nil && (*p.LogKeepSchedule < LogKeepScheduleMin || *p.LogKeepSchedule > LogKeepScheduleMax) {
 		return invalid("log_keep_schedule must be %d–%d", LogKeepScheduleMin, LogKeepScheduleMax)
 	}
+	var webhookURL, webhookFormat string
+	if m.Notify != nil {
+		if p.WebhookFormat != nil {
+			webhookFormat = strings.TrimSpace(*p.WebhookFormat)
+			if !notify.ValidFormat(webhookFormat) {
+				return invalid("webhook_format must be one of: %s", strings.Join(notify.Formats, ", "))
+			}
+		}
+		if p.WebhookURL != nil {
+			webhookURL = strings.TrimSpace(*p.WebhookURL)
+			// Empty clears the webhook; a set URL obeys the same shape and
+			// private-network (SSRF) policy as upstream endpoint URLs.
+			if webhookURL != "" {
+				allowPrivate := m.Cfg != nil && m.Cfg.AllowPrivateEndpoints
+				if _, err := store.ValidateEndpointURL(ctx, webhookURL, allowPrivate); err != nil {
+					return invalid("invalid webhook_url: %s", err)
+				}
+			}
+		}
+		// The telegram format needs chat_id in the URL query (the Bot API body
+		// carries it); check the effective URL+format pair, whichever side of
+		// it this patch changes.
+		effURL, effFormat := m.Notify.URL(), m.Notify.Format()
+		if p.WebhookURL != nil {
+			effURL = webhookURL
+		}
+		if p.WebhookFormat != nil {
+			effFormat = webhookFormat
+		}
+		if (p.WebhookURL != nil || p.WebhookFormat != nil) &&
+			effFormat == notify.FormatTelegram && effURL != "" {
+			if err := notify.ValidateTelegramURL(effURL); err != nil {
+				return invalid("invalid webhook_url: %s", err)
+			}
+		}
+	}
 
 	// Persist first, in one transaction, then mutate live workers. A failed
 	// write therefore reports an error with nothing applied, instead of a 200
@@ -236,6 +300,22 @@ func (m *Manager) Apply(ctx context.Context, p Patch) error {
 		}
 	}
 
+	if m.Notify != nil {
+		if p.WebhookEnabled != nil {
+			v := *p.WebhookEnabled
+			meta[KeyWebhookEnabled] = strconv.FormatBool(v)
+			apply = append(apply, func() { m.Notify.SetEnabled(v) })
+		}
+		if p.WebhookURL != nil {
+			meta[KeyWebhookURL] = webhookURL
+			apply = append(apply, func() { m.Notify.SetURL(webhookURL) })
+		}
+		if p.WebhookFormat != nil {
+			meta[KeyWebhookFormat] = webhookFormat
+			apply = append(apply, func() { m.Notify.SetFormat(webhookFormat) })
+		}
+	}
+
 	if err := m.Store.SetMetaMulti(ctx, meta); err != nil {
 		return fmt.Errorf("persist settings: %w", err)
 	}
@@ -255,6 +335,16 @@ func (m *Manager) boolMeta(ctx context.Context, key string) (bool, bool) {
 	default:
 		return false, true
 	}
+}
+
+// normalizeFormat maps an unset/unknown env WEBHOOK_FORMAT to generic so a
+// typo degrades to a working webhook instead of a silently dead one.
+func normalizeFormat(f string) string {
+	f = strings.TrimSpace(f)
+	if !notify.ValidFormat(f) {
+		return notify.FormatGeneric
+	}
+	return f
 }
 
 // parseDuration accepts the flexible forms the dashboard offers (including the

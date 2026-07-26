@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/runtimecfg"
 )
 
@@ -38,6 +39,11 @@ func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
 		out["log_request_count"] = reqN
 		out["log_schedule_count"] = schedN
 	}
+	if a.Notify != nil {
+		out["webhook_enabled"] = a.Notify.Enabled()
+		out["webhook_url"] = a.Notify.URL()
+		out["webhook_format"] = a.Notify.Format()
+	}
 	writeJSON(w, 200, out)
 }
 
@@ -50,6 +56,9 @@ type settingsReq struct {
 	LogCleanupInterval *string `json:"log_cleanup_interval"`
 	LogKeepRequest     *int    `json:"log_keep_request"`
 	LogKeepSchedule    *int    `json:"log_keep_schedule"`
+	WebhookEnabled     *bool   `json:"webhook_enabled"`
+	WebhookURL         *string `json:"webhook_url"`
+	WebhookFormat      *string `json:"webhook_format"`
 }
 
 func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +76,9 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		LogCleanupInterval: req.LogCleanupInterval,
 		LogKeepRequest:     req.LogKeepRequest,
 		LogKeepSchedule:    req.LogKeepSchedule,
+		WebhookEnabled:     req.WebhookEnabled,
+		WebhookURL:         req.WebhookURL,
+		WebhookFormat:      req.WebhookFormat,
 	}
 	if err := a.runtime().Apply(r.Context(), patch); err != nil {
 		var ve *runtimecfg.ValidationError
@@ -80,4 +92,24 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.getSettings(w, r)
+}
+
+// testWebhook fires one synchronous test event with the currently applied
+// URL/format (save first, then test). Bypasses the enabled flag and the
+// dedupe cooldown so the button works during configuration.
+func (a *API) testWebhook(w http.ResponseWriter, r *http.Request) {
+	if a.Notify == nil {
+		writeErr(w, 503, "webhook notifier unavailable")
+		return
+	}
+	if err := a.Notify.Test(r.Context()); err != nil {
+		if errors.Is(err, notify.ErrNotConfigured) {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		// Body may echo upstream details; keep it terse but actionable.
+		writeErr(w, 502, "webhook test failed: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

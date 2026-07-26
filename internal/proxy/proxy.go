@@ -23,6 +23,7 @@ import (
 	"github.com/azoway/somanyapikeys/internal/auth"
 	"github.com/azoway/somanyapikeys/internal/keypool"
 	"github.com/azoway/somanyapikeys/internal/metrics"
+	"github.com/azoway/somanyapikeys/internal/notify"
 	"github.com/azoway/somanyapikeys/internal/ratelimit"
 	"github.com/azoway/somanyapikeys/internal/store"
 )
@@ -53,7 +54,11 @@ type Handler struct {
 	Store           *store.Store
 	Logs            LogSink
 	Metrics         *metrics.Registry
-	MaxSwitch       int
+	// Notify posts webhook alerts (nil-safe): pool-exhausted 503s here, key
+	// auto-disable inside keypool. Its cooldown window is the debounce, so a
+	// stampede of clients hitting an empty pool produces one alert per model.
+	Notify    *notify.Notifier
+	MaxSwitch int
 	// CapacitySameKeyRetries: extra same-key attempts after capacity saturation.
 	CapacitySameKeyRetries int
 	// CapacityRetryBase: base delay for same-key capacity backoff.
@@ -275,6 +280,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "no_available_key", "no available API keys in pool")
 		reqLog.StatusCode = 503
 		reqLog.ErrorMessage = "no available API keys in pool"
+		h.Notify.Notify(notify.Event{
+			Type:    notify.EventPoolExhausted,
+			Title:   "No available API keys",
+			Message: "the pool has no eligible key for this request; clients receive 503",
+			Fields: []notify.Field{
+				{Name: "model", Value: clientModel},
+				{Name: "path", Value: path},
+			},
+			// Per-model window: exhaustion is usually model-scoped (allowlists,
+			// model maps), and one alert per model in the cooldown window is
+			// the useful granularity.
+			DedupeKey: "model:" + clientModel,
+		})
 		finish()
 		return
 	}

@@ -360,6 +360,22 @@ const I18N = {
     keep_sched_min: "调度保留条数至少 100",
     toast_cleaning: "正在清理…",
     toast_cleanup_done: "清理完成：删除请求 {req} · 调度 {sched}",
+    webhook_title: "Webhook 告警",
+    webhook_sub: "Key 被自动禁用、池耗尽、探测失败率过高时推送通知（同类事件 10 分钟内只报一次）",
+    webhook_enable: "启用 Webhook",
+    webhook_enable_desc: "关闭后所有告警静默；发送失败仅记日志，不重试",
+    webhook_url_label: "Webhook URL",
+    webhook_url_desc: "Telegram 需填完整 sendMessage 地址并带 chat_id 参数",
+    webhook_url_ph: "https://hooks.example.com/…",
+    webhook_format_label: "消息格式",
+    webhook_format_desc: "generic=原始 JSON；feishu / wecom / telegram 为对应机器人格式",
+    webhook_save: "保存",
+    webhook_test: "发送测试",
+    toast_webhook_on: "已开启 Webhook 告警",
+    toast_webhook_off: "已关闭 Webhook 告警",
+    toast_webhook_saved: "Webhook 配置已保存",
+    toast_webhook_testing: "正在发送测试通知…",
+    toast_webhook_test_ok: "测试通知已发送",
     runtime_title: "运行时",
     rt_upstream: "默认上游（环境变量）",
     rt_listen: "监听",
@@ -761,6 +777,22 @@ const I18N = {
     keep_sched_min: "Schedule retention must be ≥ 100",
     toast_cleaning: "Cleaning…",
     toast_cleanup_done: "Cleanup done: {req} request · {sched} schedule rows deleted",
+    webhook_title: "Webhook alerts",
+    webhook_sub: "Push a notification when a key is auto-disabled, the pool runs dry, or a probe batch fails hard (each event type at most once per 10 min)",
+    webhook_enable: "Enable webhook",
+    webhook_enable_desc: "Off silences all alerts; failed sends are logged, never retried",
+    webhook_url_label: "Webhook URL",
+    webhook_url_desc: "For Telegram paste the full sendMessage URL including the chat_id query param",
+    webhook_url_ph: "https://hooks.example.com/…",
+    webhook_format_label: "Message format",
+    webhook_format_desc: "generic = raw JSON; feishu / wecom / telegram use the matching bot payloads",
+    webhook_save: "Save",
+    webhook_test: "Send test",
+    toast_webhook_on: "Webhook alerts enabled",
+    toast_webhook_off: "Webhook alerts disabled",
+    toast_webhook_saved: "Webhook settings saved",
+    toast_webhook_testing: "Sending test notification…",
+    toast_webhook_test_ok: "Test notification delivered",
     runtime_title: "Runtime",
     rt_upstream: "Default upstream (env)",
     rt_listen: "Listen",
@@ -2594,6 +2626,42 @@ function pageSettings() {
         </div>
       </div>
       <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">${t("webhook_title")}</div>
+            <div class="panel-sub">${t("webhook_sub")}</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">${t("webhook_enable")}</div>
+              <div class="setting-desc">${t("webhook_enable_desc")}</div>
+            </div>
+            <button class="toggle ${s.webhook_enabled ? "on" : ""}" id="tog-webhook"></button>
+          </div>
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">${t("webhook_url_label")}</div>
+              <div class="setting-desc">${t("webhook_url_desc")}</div>
+            </div>
+            <div class="interval-controls">
+              <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+                <input class="input input-sm mono" id="webhook-url" style="min-width:240px;flex:1" placeholder="${escapeAttr(t("webhook_url_ph"))}" value="${escapeAttr(s.webhook_url || "")}" />
+                <select class="select input-sm" id="webhook-format" style="width:auto" title="${escapeAttr(t("webhook_format_desc"))}">
+                  ${["generic", "feishu", "wecom", "telegram"]
+                    .map((f) => `<option value="${f}" ${f === (s.webhook_format || "generic") ? "selected" : ""}>${f}</option>`)
+                    .join("")}
+                </select>
+                <button class="btn btn-secondary btn-sm" id="btn-webhook-save">${t("webhook_save")}</button>
+                <button class="btn btn-primary btn-sm" id="btn-webhook-test">${t("webhook_test")}</button>
+              </div>
+              <div class="setting-desc" style="margin-top:8px">${t("webhook_format_desc")}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
         <div class="panel-head"><div class="panel-title">${t("runtime_title")}</div></div>
         <div class="panel-body">
           <div class="setting-row"><div><div class="setting-title">${t("rt_upstream")}</div><div class="setting-desc mono">${escapeHtml(c.upstream || "—")}</div></div></div>
@@ -2618,7 +2686,7 @@ function pageSettings() {
             <li>${t("env_help_4")}</li>
             <li>${t("env_help_5")}</li>
             <li><span class="code">METRICS_ENABLED</span> · <span class="code">ASYNC_LOGS</span></li>
-            <li><span class="code">LOG_CLEANUP_*</span> / <span class="code">PROBE_*</span></li>
+            <li><span class="code">LOG_CLEANUP_*</span> / <span class="code">PROBE_*</span> / <span class="code">WEBHOOK_*</span></li>
           </ul>
         </div>
       </div>
@@ -4016,6 +4084,48 @@ function bindPage() {
         const delS = res.schedule_deleted ?? 0;
         toast(t("toast_cleanup_done", { req: fmtNum(delR), sched: fmtNum(delS) }));
         state.settings = await api("/admin/api/settings");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#tog-webhook")?.addEventListener("click", async () => {
+      const next = !state.settings?.webhook_enabled;
+      try {
+        state.settings = await api("/admin/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ webhook_enabled: next }),
+        });
+        toast(next ? t("toast_webhook_on") : t("toast_webhook_off"));
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    const saveWebhook = async () => {
+      const url = ($("#webhook-url")?.value || "").trim();
+      const format = $("#webhook-format")?.value || "generic";
+      state.settings = await api("/admin/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ webhook_url: url, webhook_format: format }),
+      });
+    };
+    $("#btn-webhook-save")?.addEventListener("click", async () => {
+      try {
+        await saveWebhook();
+        toast(t("toast_webhook_saved"));
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-webhook-test")?.addEventListener("click", async () => {
+      try {
+        // Persist the current inputs first so the test hits what will be used.
+        await saveWebhook();
+        toast(t("toast_webhook_testing"));
+        await api("/admin/api/webhook/test", { method: "POST" });
+        toast(t("toast_webhook_test_ok"));
         render();
       } catch (err) {
         toast(err.message, "err");
