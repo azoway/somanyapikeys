@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -227,6 +228,39 @@ func KeyEncryptionSaltPath(dbPath string) string {
 	return filepath.Join(dataDir(dbPath), KeyEncryptionSaltFile)
 }
 
+// saltWriteGrace bounds how long an empty salt file is treated as "a concurrent
+// creator opened it but has not written yet" before it is declared corrupt.
+const saltWriteGrace = 500 * time.Millisecond
+
+// readExistingSaltFile returns the salt from a file that already exists. An
+// empty (or whitespace-only) file gets a short grace period for a concurrent
+// O_EXCL creator to finish writing; past that, empty can only be a crashed
+// write and is as fatal as garbage content — regenerating would silently
+// orphan every enc:v2 record in the database.
+func readExistingSaltFile(path string) ([]byte, error) {
+	deadline := time.Now().Add(saltWriteGrace)
+	for {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read encryption salt: %w", err)
+		}
+		raw := strings.TrimSpace(string(b))
+		// allow KEY_ENCRYPTION_SALT=value style lines, like the secret file
+		if strings.HasPrefix(raw, "KEY_ENCRYPTION_SALT=") {
+			raw = strings.TrimSpace(strings.TrimPrefix(raw, "KEY_ENCRYPTION_SALT="))
+		}
+		if raw == "" && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		decoded, derr := hex.DecodeString(raw)
+		if raw == "" || derr != nil || len(decoded) != encSaltLen {
+			return nil, fmt.Errorf("%s is corrupt (want %d hex-encoded bytes); restore it from backup — enc:v2 key material cannot be decrypted without it", path, encSaltLen)
+		}
+		return decoded, nil
+	}
+}
+
 // loadOrCreateKeyEncryptionSalt returns the persisted enc:v2 KDF salt beside dbPath,
 // generating a random one (0600, owner-only dir) on first use.
 func loadOrCreateKeyEncryptionSalt(dbPath string, log *slog.Logger) (salt []byte, generated bool, err error) {
@@ -240,33 +274,40 @@ func loadOrCreateKeyEncryptionSalt(dbPath string, log *slog.Logger) (salt []byte
 	}
 	_ = os.Chmod(dir, 0o700)
 
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, false, fmt.Errorf("read encryption salt: %w", err)
-	}
-	if err == nil {
-		raw := strings.TrimSpace(string(b))
-		// allow KEY_ENCRYPTION_SALT=value style lines, like the secret file
-		if strings.HasPrefix(raw, "KEY_ENCRYPTION_SALT=") {
-			raw = strings.TrimSpace(strings.TrimPrefix(raw, "KEY_ENCRYPTION_SALT="))
+	if _, serr := os.Stat(path); serr == nil {
+		existing, err := readExistingSaltFile(path)
+		if err != nil {
+			return nil, false, err
 		}
-		if raw != "" {
-			decoded, derr := hex.DecodeString(raw)
-			// A truncated or corrupt salt must never be replaced silently:
-			// regenerating orphans every enc:v2 record in the database.
-			if derr != nil || len(decoded) != encSaltLen {
-				return nil, false, fmt.Errorf("%s is corrupt (want %d hex-encoded bytes); restore it from backup — enc:v2 key material cannot be decrypted without it", path, encSaltLen)
-			}
-			_ = os.Chmod(path, 0o600)
-			return decoded, false, nil
-		}
+		_ = os.Chmod(path, 0o600)
+		return existing, false, nil
+	} else if !os.IsNotExist(serr) {
+		return nil, false, fmt.Errorf("read encryption salt: %w", serr)
 	}
 
 	salt = make([]byte, encSaltLen)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return nil, false, err
 	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(salt)+"\n"), 0o600); err != nil {
+	// O_EXCL so two processes bootstrapping the same fresh data dir cannot each
+	// persist a different salt: the loser adopts the winner's file instead of
+	// truncating it, which would permanently orphan the winner's enc:v2 records.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			winner, rerr := readExistingSaltFile(path)
+			if rerr != nil {
+				return nil, false, rerr
+			}
+			return winner, false, nil
+		}
+		return nil, false, fmt.Errorf("write encryption salt: %w", err)
+	}
+	if _, err := f.Write([]byte(hex.EncodeToString(salt) + "\n")); err != nil {
+		_ = f.Close()
+		return nil, false, fmt.Errorf("write encryption salt: %w", err)
+	}
+	if err := f.Close(); err != nil {
 		return nil, false, fmt.Errorf("write encryption salt: %w", err)
 	}
 	_ = os.Chmod(path, 0o600)

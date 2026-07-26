@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -457,6 +459,48 @@ func TestApplyGarbageDurationIsValidationError(t *testing.T) {
 			assertValidation(t, f.m.Apply(ctx, Patch{ProbeInterval: ptr(in)}))
 			assertValidation(t, f.m.Apply(ctx, Patch{LogCleanupInterval: ptr(in)}))
 		})
+	}
+}
+
+// TestApplyConcurrentPatchesStayConsistent races two Applies with different
+// fields through one Manager. The keep values are read-modify-write over live
+// worker state, so without the Manager mutex one PUT's field can be lost and
+// DB can diverge from live state until the next restart.
+func TestApplyConcurrentPatchesStayConsistent(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.m.Restore(ctx)
+
+	for i := 0; i < 200; i++ {
+		req := LogKeepRequestMin + 1 + i
+		sched := LogKeepScheduleMin + 1 + i
+		var wg sync.WaitGroup
+		var errReq, errSched error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			errReq = f.m.Apply(ctx, Patch{LogKeepRequest: ptr(req)})
+		}()
+		go func() {
+			defer wg.Done()
+			errSched = f.m.Apply(ctx, Patch{LogKeepSchedule: ptr(sched)})
+		}()
+		wg.Wait()
+		if errReq != nil || errSched != nil {
+			t.Fatalf("iteration %d: Apply errs = %v, %v", i, errReq, errSched)
+		}
+		if got := f.lc.KeepRequest(); got != req {
+			t.Fatalf("iteration %d: live keep_request = %d, want %d (lost update)", i, got, req)
+		}
+		if got := f.lc.KeepSchedule(); got != sched {
+			t.Fatalf("iteration %d: live keep_schedule = %d, want %d (lost update)", i, got, sched)
+		}
+		if v, _ := f.st.GetMeta(ctx, KeyLogKeepRequest); v != strconv.Itoa(req) {
+			t.Fatalf("iteration %d: DB keep_request = %q, live = %d", i, v, req)
+		}
+		if v, _ := f.st.GetMeta(ctx, KeyLogKeepSchedule); v != strconv.Itoa(sched) {
+			t.Fatalf("iteration %d: DB keep_schedule = %q, live = %d", i, v, sched)
+		}
 	}
 }
 

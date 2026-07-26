@@ -549,8 +549,10 @@ func TestCORS(t *testing.T) {
 		{"wildcard with no Origin header", []string{"*"}, "", "*", ""},
 		{"allowlist match reflects", []string{origin}, origin, origin, "Origin"},
 		{"allowlist match is case-insensitive", []string{"https://CONSOLE.example.com"}, origin, origin, "Origin"},
-		{"allowlist non-match emits nothing", []string{origin}, "https://evil.example.com", "", ""},
-		{"allowlist with no Origin header", []string{origin}, "", "", ""},
+		// Allowlist misses still vary on Origin, or a shared cache could serve
+		// the no-CORS variant to an allowed origin (and vice versa).
+		{"allowlist non-match still varies", []string{origin}, "https://evil.example.com", "", "Origin"},
+		{"allowlist with no Origin header still varies", []string{origin}, "", "", "Origin"},
 		{"multi allowlist second entry", []string{"https://a.example", origin}, origin, origin, "Origin"},
 		{"wildcard anywhere in list wins", []string{"https://a.example", "*"}, "https://evil.example", "*", ""},
 	}
@@ -585,6 +587,30 @@ func TestCORS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCORSVaryAddIfAbsent pins the Add-if-absent contract: an upstream Vary
+// survives, and repeated application does not duplicate "Origin".
+func TestCORSVaryAddIfAbsent(t *testing.T) {
+	const origin = "https://console.example.com"
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Vary", "Accept-Encoding")
+	r := httptest.NewRequest("GET", "/v1/models", nil)
+	r.Header.Set("Origin", "https://evil.example.com")
+
+	applyCORS(rec, r, []string{origin})
+	vary := strings.Join(rec.Header().Values("Vary"), ", ")
+	if !strings.Contains(vary, "Accept-Encoding") {
+		t.Fatalf("Vary = %q, upstream value was clobbered", vary)
+	}
+	if !strings.Contains(vary, "Origin") {
+		t.Fatalf("Vary = %q, want Origin on an allowlist miss", vary)
+	}
+
+	applyCORS(rec, r, []string{origin})
+	if got := strings.Count(strings.Join(rec.Header().Values("Vary"), ", "), "Origin"); got != 1 {
+		t.Fatalf("Vary lists Origin %d times after re-application, want 1", got)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/azoway/somanyapikeys/internal/config"
@@ -52,6 +53,12 @@ type Manager struct {
 	Pool     *keypool.Pool
 	LogClean *logclean.Worker
 	Cfg      *config.Config
+
+	// mu serializes Apply: the keep values are read from the live workers and
+	// written back (read-modify-write), and persist-then-apply ordering must
+	// not interleave between two calls or DB and live state diverge. Callers
+	// must therefore share one Manager instance across concurrent writes.
+	mu sync.Mutex
 }
 
 // Patch is a partial update; nil fields are left unchanged.
@@ -149,6 +156,8 @@ func (m *Manager) Apply(ctx context.Context, p Patch) error {
 	if m == nil || m.Store == nil {
 		return invalid("settings unavailable")
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	// Validate everything before touching live state so a rejected field
 	// cannot leave the workers half-updated.
 	var probeInterval, logInterval time.Duration

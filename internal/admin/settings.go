@@ -74,7 +74,9 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, ve.Msg)
 			return
 		}
-		writeErr(w, 500, err.Error())
+		// Generic body: the raw error can carry SQLite internals.
+		a.log().Error("persist settings", "err", err)
+		writeErr(w, 500, "failed to persist settings")
 		return
 	}
 	a.getSettings(w, r)

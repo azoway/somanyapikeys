@@ -121,6 +121,7 @@ func New(opts Options) http.Handler {
 		Config:    opts.Config,
 		// Full /v1 stack so admin chat exercises real client path (access key + pool).
 		Proxy: proxyHandler,
+		Log:   log,
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
@@ -232,9 +233,11 @@ func applyCORS(w http.ResponseWriter, r *http.Request, origins []string) {
 	}
 	origin := r.Header.Get("Origin")
 	allow := ""
+	wildcard := false
 	for _, o := range origins {
 		if o == "*" {
 			allow = "*"
+			wildcard = true
 			break
 		}
 		if origin != "" && strings.EqualFold(o, origin) {
@@ -242,15 +245,29 @@ func applyCORS(w http.ResponseWriter, r *http.Request, origins []string) {
 			break
 		}
 	}
+	if !wildcard {
+		// Allowlist responses vary on Origin even on a miss: a cache that stored
+		// the no-CORS variant must not serve it to an allowed origin (or vice
+		// versa). Add-if-absent so an upstream-supplied Vary is not clobbered.
+		addVaryOrigin(w.Header())
+	}
 	if allow == "" {
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", allow)
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	if allow != "*" {
-		w.Header().Set("Vary", "Origin")
+}
+
+func addVaryOrigin(h http.Header) {
+	for _, v := range h.Values("Vary") {
+		for _, f := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(f), "Origin") {
+				return
+			}
+		}
 	}
+	h.Add("Vary", "Origin")
 }
 
 type statusWriter struct {

@@ -2,8 +2,10 @@ package admin
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/azoway/somanyapikeys/internal/config"
@@ -25,6 +27,18 @@ type API struct {
 	// Proxy is the full /v1 stack (auth + rate limit + proxy.Handler).
 	// Used by admin chat to exercise the real client path with a selected access key.
 	Proxy http.Handler
+	// Log is optional; nil falls back to slog.Default().
+	Log *slog.Logger
+
+	rtOnce sync.Once
+	rt     *runtimecfg.Manager
+}
+
+func (a *API) log() *slog.Logger {
+	if a.Log != nil {
+		return a.Log
+	}
+	return slog.Default()
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
@@ -130,15 +144,19 @@ func (a *API) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 // runtime returns the shared settings manager so boot restore and this handler
-// enforce the same keys and bounds.
+// enforce the same keys and bounds. One instance per API: the Manager mutex
+// only serializes concurrent PUTs if they all go through the same Manager.
 func (a *API) runtime() *runtimecfg.Manager {
-	return &runtimecfg.Manager{
-		Store:    a.Store,
-		Probe:    a.Probe,
-		Pool:     a.Pool,
-		LogClean: a.LogClean,
-		Cfg:      a.Config,
-	}
+	a.rtOnce.Do(func() {
+		a.rt = &runtimecfg.Manager{
+			Store:    a.Store,
+			Probe:    a.Probe,
+			Pool:     a.Pool,
+			LogClean: a.LogClean,
+			Cfg:      a.Config,
+		}
+	})
+	return a.rt
 }
 
 func splitLines(s string) []string {

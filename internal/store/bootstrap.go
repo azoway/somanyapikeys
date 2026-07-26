@@ -63,8 +63,14 @@ func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGatewa
 		adminToken = envAdmin
 		stored, _ := st.GetMeta(ctx, MetaAdminToken)
 		if stored == "" {
-			if sealed, e := st.sealKey(envAdmin); e == nil {
-				_ = st.SetMeta(ctx, MetaAdminToken, sealed)
+			// Failing to persist must be fatal: a later boot without ADMIN_TOKEN
+			// would find meta empty and silently generate a brand-new token.
+			sealed, e := st.sealKey(envAdmin)
+			if e != nil {
+				return "", result, e
+			}
+			if e := st.SetMeta(ctx, MetaAdminToken, sealed); e != nil {
+				return "", result, e
 			}
 		} else if plain, e := st.openKey(stored); e == nil && plain != "" && plain != envAdmin {
 			// env-wins is the documented recovery path, but overriding a rotated

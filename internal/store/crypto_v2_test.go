@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -260,6 +261,71 @@ func TestKeyEncryptionSaltFileHardening(t *testing.T) {
 	}
 	if _, err := BootstrapKeyEncryption(dbPath, "env-secret-long-enough-value-xx", nil); err == nil {
 		t.Fatal("bootstrap must fail on a corrupt salt")
+	}
+}
+
+// TestKeyEncryptionSaltConcurrentCreate races fresh-dir bootstraps: every
+// caller must end up with the single salt that won the O_EXCL create. Before
+// O_EXCL, each racer truncated the file with its own salt and the losers'
+// enc:v2 records became permanently undecryptable.
+func TestKeyEncryptionSaltConcurrentCreate(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	const n = 16
+	salts := make([][]byte, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			salts[i], _, errs[i] = loadOrCreateKeyEncryptionSalt(dbPath, slog.New(slog.DiscardHandler))
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("racer %d: %v", i, errs[i])
+		}
+		if !bytes.Equal(salts[i], salts[0]) {
+			t.Fatalf("racer %d got salt %x, racer 0 got %x — concurrent bootstrap split the salt", i, salts[i], salts[0])
+		}
+	}
+	raw, err := os.ReadFile(KeyEncryptionSaltPath(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(raw)) != hex.EncodeToString(salts[0]) {
+		t.Fatalf("salt file %q does not match the salt every racer returned", raw)
+	}
+}
+
+// TestKeyEncryptionSaltEmptyFileIsFatal: creation is O_EXCL-then-write, so an
+// existing empty file can only be a crashed write. Regenerating over it would
+// silently orphan every enc:v2 record — it must fail like any corrupt salt.
+func TestKeyEncryptionSaltEmptyFileIsFatal(t *testing.T) {
+	cases := map[string]string{
+		"empty":        "",
+		"whitespace":   " \n\t\n",
+		"bare env key": "KEY_ENCRYPTION_SALT=\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "t.db")
+			path := KeyEncryptionSaltPath(dbPath)
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := loadOrCreateKeyEncryptionSalt(dbPath, slog.New(slog.DiscardHandler)); err == nil {
+				t.Fatal("empty salt file must be fatal, not silently regenerated")
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != content {
+				t.Fatalf("salt file was rewritten to %q (err=%v); a corrupt salt must be left for recovery", b, err)
+			}
+		})
 	}
 }
 
