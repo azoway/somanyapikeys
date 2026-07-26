@@ -42,11 +42,21 @@ jobs:
           DATE: ${{ steps.meta.outputs.date }}
         run: make release-local VERSION="$VERSION" COMMIT="$COMMIT" DATE="$DATE"
 
+      # The release page must carry the upgrade notes, not just a commit list:
+      # v0.5.0 and v0.6.0 both shipped breaking changes that were invisible
+      # there. A missing CHANGELOG section fails the release on purpose.
+      - name: Release notes from CHANGELOG
+        run: |
+          ./scripts/changelog-section.sh "${{ steps.meta.outputs.version }}" > /tmp/release-notes.md
+          echo "--- release body ---"
+          cat /tmp/release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.version }}
           name: ${{ steps.meta.outputs.version }}
+          body_path: /tmp/release-notes.md
           generate_release_notes: true
           files: |
             dist/*.tar.gz
