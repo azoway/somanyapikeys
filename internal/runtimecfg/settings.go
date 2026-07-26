@@ -175,45 +175,63 @@ func (m *Manager) Apply(ctx context.Context, p Patch) error {
 		return invalid("log_keep_schedule must be %d–%d", LogKeepScheduleMin, LogKeepScheduleMax)
 	}
 
+	// Persist first, in one transaction, then mutate live workers. A failed
+	// write therefore reports an error with nothing applied, instead of a 200
+	// whose setting silently reverts on the next restart.
+	meta := map[string]string{}
+	var apply []func()
+
 	if p.ProbeEnabled != nil && m.Probe != nil {
-		m.Probe.SetEnabled(*p.ProbeEnabled)
-		_ = m.Store.SetMeta(ctx, KeyProbeEnabled, strconv.FormatBool(*p.ProbeEnabled))
+		v := *p.ProbeEnabled
+		meta[KeyProbeEnabled] = strconv.FormatBool(v)
+		apply = append(apply, func() { m.Probe.SetEnabled(v) })
 	}
 	if p.ProbeAutoDisable != nil && m.Pool != nil {
-		m.Pool.SetAutoDisable(*p.ProbeAutoDisable)
-		_ = m.Store.SetMeta(ctx, KeyProbeAutoDisable, strconv.FormatBool(*p.ProbeAutoDisable))
+		v := *p.ProbeAutoDisable
+		meta[KeyProbeAutoDisable] = strconv.FormatBool(v)
+		apply = append(apply, func() { m.Pool.SetAutoDisable(v) })
 	}
 	if p.ProbeSmart != nil && m.Probe != nil {
-		m.Probe.SetSmart(*p.ProbeSmart)
-		_ = m.Store.SetMeta(ctx, KeyProbeSmart, strconv.FormatBool(*p.ProbeSmart))
+		v := *p.ProbeSmart
+		meta[KeyProbeSmart] = strconv.FormatBool(v)
+		apply = append(apply, func() { m.Probe.SetSmart(v) })
 	}
 	if p.ProbeInterval != nil && m.Probe != nil {
-		m.Probe.SetInterval(probeInterval)
-		_ = m.Store.SetMeta(ctx, KeyProbeInterval, probeInterval.String())
+		meta[KeyProbeInterval] = probeInterval.String()
+		apply = append(apply, func() { m.Probe.SetInterval(probeInterval) })
 	}
 
-	if m.LogClean == nil {
-		return nil
-	}
-	if p.LogCleanupEnabled != nil {
-		m.LogClean.SetEnabled(*p.LogCleanupEnabled)
-		_ = m.Store.SetMeta(ctx, KeyLogCleanupEnabled, strconv.FormatBool(*p.LogCleanupEnabled))
-	}
-	if p.LogCleanupInterval != nil {
-		m.LogClean.SetInterval(logInterval)
-		_ = m.Store.SetMeta(ctx, KeyLogCleanupInterval, logInterval.String())
-	}
-	if p.LogKeepRequest != nil || p.LogKeepSchedule != nil {
-		keepReq, keepSched := m.LogClean.KeepRequest(), m.LogClean.KeepSchedule()
-		if p.LogKeepRequest != nil {
-			keepReq = *p.LogKeepRequest
+	if m.LogClean != nil {
+		if p.LogCleanupEnabled != nil {
+			v := *p.LogCleanupEnabled
+			meta[KeyLogCleanupEnabled] = strconv.FormatBool(v)
+			apply = append(apply, func() { m.LogClean.SetEnabled(v) })
 		}
-		if p.LogKeepSchedule != nil {
-			keepSched = *p.LogKeepSchedule
+		if p.LogCleanupInterval != nil {
+			meta[KeyLogCleanupInterval] = logInterval.String()
+			apply = append(apply, func() { m.LogClean.SetInterval(logInterval) })
 		}
-		m.LogClean.SetKeep(keepReq, keepSched)
-		_ = m.Store.SetMeta(ctx, KeyLogKeepRequest, strconv.Itoa(m.LogClean.KeepRequest()))
-		_ = m.Store.SetMeta(ctx, KeyLogKeepSchedule, strconv.Itoa(m.LogClean.KeepSchedule()))
+		if p.LogKeepRequest != nil || p.LogKeepSchedule != nil {
+			keepReq, keepSched := m.LogClean.KeepRequest(), m.LogClean.KeepSchedule()
+			if p.LogKeepRequest != nil {
+				keepReq = *p.LogKeepRequest
+			}
+			if p.LogKeepSchedule != nil {
+				keepSched = *p.LogKeepSchedule
+			}
+			// Both values are already inside SetKeep's clamp range: explicit ones
+			// passed validation above, inherited ones come from the worker.
+			meta[KeyLogKeepRequest] = strconv.Itoa(keepReq)
+			meta[KeyLogKeepSchedule] = strconv.Itoa(keepSched)
+			apply = append(apply, func() { m.LogClean.SetKeep(keepReq, keepSched) })
+		}
+	}
+
+	if err := m.Store.SetMetaMulti(ctx, meta); err != nil {
+		return fmt.Errorf("persist settings: %w", err)
+	}
+	for _, fn := range apply {
+		fn()
 	}
 	return nil
 }

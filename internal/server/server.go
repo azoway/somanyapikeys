@@ -89,7 +89,7 @@ func New(opts Options) http.Handler {
 	})
 
 	// OpenAI-compatible proxy: multi client access keys (+ optional legacy GATEWAY_TOKEN)
-	var proxyHandler http.Handler = auth.RequireBearerMulti(opts.Config.GatewayToken, opts.Store, afterAuth)
+	proxyHandler := auth.RequireBearerMulti(opts.Config.GatewayToken, opts.Store, afterAuth)
 	if lim := ratelimit.NewPerIP(opts.Config.GatewayRateLimitPerMin); lim != nil {
 		inner := proxyHandler
 		proxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,8 +199,12 @@ func withMiddleware(next http.Handler, log *slog.Logger, corsOrigins []string) h
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := &statusWriter{ResponseWriter: w, status: 200}
-		// CORS: empty = none; ["*"] = any; else reflect allowlist
-		if strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/admin/api") {
+		// CORS: empty = none; ["*"] = any; else reflect allowlist. The preflight
+		// short-circuit only applies when CORS is configured — otherwise an
+		// unconfigured gateway would answer unauthenticated OPTIONS with 204,
+		// contradicting "empty = no CORS".
+		if len(corsOrigins) > 0 &&
+			(strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/admin/api")) {
 			applyCORS(ww, r, corsOrigins)
 			if r.Method == http.MethodOptions {
 				ww.WriteHeader(204)

@@ -10,20 +10,20 @@ import (
 )
 
 // Registry holds lightweight in-process counters/histograms for Prometheus text format.
+// requestsTotal is populated once in New and only read afterwards, so every
+// counter here is lock-free.
 type Registry struct {
 	enabled atomic.Bool
 
-	mu sync.Mutex
-
-	requestsTotal   map[string]*atomic.Int64 // status class -> count
-	keySwitches     atomic.Int64
-	upstreamOK      atomic.Int64
-	upstreamFail    atomic.Int64
-	upstreamLatency *latencyHist
-	rateLimited     atomic.Int64
-	promptTokens    atomic.Int64
+	requestsTotal    map[string]*atomic.Int64 // status class -> count
+	keySwitches      atomic.Int64
+	upstreamOK       atomic.Int64
+	upstreamFail     atomic.Int64
+	upstreamLatency  *latencyHist
+	rateLimited      atomic.Int64
+	promptTokens     atomic.Int64
 	completionTokens atomic.Int64
-	totalTokens     atomic.Int64
+	totalTokens      atomic.Int64
 }
 
 func New() *Registry {
@@ -38,8 +38,13 @@ func New() *Registry {
 	return r
 }
 
-func (r *Registry) SetEnabled(v bool) { r.enabled.Store(v) }
-func (r *Registry) Enabled() bool     { return r != nil && r.enabled.Load() }
+func (r *Registry) SetEnabled(v bool) {
+	if r == nil {
+		return
+	}
+	r.enabled.Store(v)
+}
+func (r *Registry) Enabled() bool { return r != nil && r.enabled.Load() }
 
 func (r *Registry) IncRequest(status int) {
 	if r == nil || !r.enabled.Load() {
