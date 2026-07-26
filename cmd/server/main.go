@@ -10,16 +10,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/config"
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/logclean"
-	"github.com/azaslaq/somanyapikeys/internal/metrics"
-	"github.com/azaslaq/somanyapikeys/internal/modelsync"
-	"github.com/azaslaq/somanyapikeys/internal/probe"
-	"github.com/azaslaq/somanyapikeys/internal/proxy"
-	"github.com/azaslaq/somanyapikeys/internal/server"
-	"github.com/azaslaq/somanyapikeys/internal/store"
-	"github.com/azaslaq/somanyapikeys/web"
+	"github.com/azoway/somanyapikeys/internal/config"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/logclean"
+	"github.com/azoway/somanyapikeys/internal/metrics"
+	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/probe"
+	"github.com/azoway/somanyapikeys/internal/proxy"
+	"github.com/azoway/somanyapikeys/internal/ratelimit"
+	"github.com/azoway/somanyapikeys/internal/server"
+	"github.com/azoway/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/web"
 )
 
 // Set via -ldflags at build / release time.
@@ -40,17 +41,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	store.AllowPrivateEndpoints = cfg.AllowPrivateEndpoints
+	// Only these peers may assert a client IP via X-Forwarded-For; otherwise
+	// rate limits and request logs would accept spoofed values.
+	if err := ratelimit.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		log.Error("trusted proxies", "err", err)
+		os.Exit(1)
+	}
 
 	// At-rest encryption: env → data/key_encryption.secret → first-run random generate.
 	// Secret lives beside the DB (not inside SQLite) so it never encrypts itself.
 	encBoot, err := store.BootstrapKeyEncryption(cfg.DBPath, cfg.KeyEncryptionSecret, log)
 	if err != nil {
 		log.Error("key encryption bootstrap", "err", err)
-		os.Exit(1)
-	}
-	if err := store.SetKeyEncryptionSecret(encBoot.Secret); err != nil {
-		log.Error("key encryption", "err", err)
 		os.Exit(1)
 	}
 	cfg.KeyEncryptionSecret = encBoot.Secret
@@ -65,7 +67,11 @@ func main() {
 		log.Info("key encryption enabled", "source", "file", "path", encBoot.FilePath)
 	}
 
-	st, err := store.Open(cfg.DBPath)
+	// Secret applied before migrate so schema backfills can decrypt rows.
+	st, err := store.OpenWithOptions(cfg.DBPath, store.OpenOptions{
+		KeyEncryptionSecret:   encBoot.Secret,
+		AllowPrivateEndpoints: cfg.AllowPrivateEndpoints,
+	})
 	if err != nil {
 		log.Error("open db", "err", err)
 		os.Exit(1)
@@ -114,7 +120,11 @@ func main() {
 		AutoDisableInvalid:  cfg.ProbeAutoDisable,
 	})
 
-	client := proxy.NewHTTPClient(0, cfg.GlobalUpstreamMaxConns)
+	// One shared client for probe, model discovery, and the /v1 proxy so
+	// GlobalUpstreamMaxConns is actually global. The dial guard re-checks
+	// destination IPs on every connection and redirect, catching DNS rebinding
+	// that create-time endpoint validation cannot see.
+	client := proxy.NewGuardedHTTPClient(cfg.UpstreamResponseHeaderTimeout, cfg.GlobalUpstreamMaxConns, st.OutboundAddrGuard())
 	pr := &probe.Worker{
 		Store:       st,
 		Pool:        pool,
@@ -157,16 +167,17 @@ func main() {
 	var webFS fs.FS = web.Files
 
 	handler := server.New(server.Options{
-		Config:    cfg,
-		Store:     st,
-		Pool:      pool,
-		Probe:     pr,
-		LogClean:  lc,
-		ModelSync: ms,
-		Logs:      asyncLogs,
-		Metrics:   reg,
-		WebFS:     webFS,
-		Log:       log,
+		Config:     cfg,
+		Store:      st,
+		Pool:       pool,
+		Probe:      pr,
+		LogClean:   lc,
+		ModelSync:  ms,
+		Logs:       asyncLogs,
+		Metrics:    reg,
+		WebFS:      webFS,
+		Log:        log,
+		HTTPClient: client,
 	})
 
 	srv := &http.Server{
@@ -183,7 +194,7 @@ func main() {
 			"log_cleanup", lc.Enabled(),
 			"log_keep_request", lc.KeepRequest(),
 			"log_keep_schedule", lc.KeepSchedule(),
-			"key_encryption", store.EncryptionEnabled(),
+			"key_encryption", st.EncryptionEnabled(),
 			"async_logs", cfg.AsyncLogs,
 			"metrics", cfg.MetricsEnabled,
 			"cors", len(cfg.CORSOrigins) > 0,
@@ -201,6 +212,7 @@ func main() {
 	shctx, shcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shcancel()
 	cancel()
-	asyncLogs.Close()
+	// Drain in-flight HTTP requests first; the deferred asyncLogs.Close()
+	// then flushes logs enqueued during the shutdown window.
 	_ = srv.Shutdown(shctx)
 }

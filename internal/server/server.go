@@ -9,17 +9,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/admin"
-	"github.com/azaslaq/somanyapikeys/internal/auth"
-	"github.com/azaslaq/somanyapikeys/internal/config"
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/logclean"
-	"github.com/azaslaq/somanyapikeys/internal/metrics"
-	"github.com/azaslaq/somanyapikeys/internal/modelsync"
-	"github.com/azaslaq/somanyapikeys/internal/probe"
-	"github.com/azaslaq/somanyapikeys/internal/proxy"
-	"github.com/azaslaq/somanyapikeys/internal/ratelimit"
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/admin"
+	"github.com/azoway/somanyapikeys/internal/auth"
+	"github.com/azoway/somanyapikeys/internal/config"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/logclean"
+	"github.com/azoway/somanyapikeys/internal/metrics"
+	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/probe"
+	"github.com/azoway/somanyapikeys/internal/proxy"
+	"github.com/azoway/somanyapikeys/internal/ratelimit"
+	"github.com/azoway/somanyapikeys/internal/runtimecfg"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 type Options struct {
@@ -33,6 +34,9 @@ type Options struct {
 	Metrics   *metrics.Registry
 	WebFS     fs.FS
 	Log       *slog.Logger
+	// HTTPClient is the shared upstream client. Required so the connection
+	// cap is actually global instead of one pool per constructing package.
+	HTTPClient *http.Client
 }
 
 func New(opts Options) http.Handler {
@@ -42,7 +46,10 @@ func New(opts Options) http.Handler {
 		log = slog.Default()
 	}
 
-	client := proxy.NewHTTPClient(0, opts.Config.GlobalUpstreamMaxConns)
+	client := opts.HTTPClient
+	if client == nil {
+		client = proxy.NewHTTPClient(opts.Config.UpstreamResponseHeaderTimeout, opts.Config.GlobalUpstreamMaxConns)
+	}
 	ph := &proxy.Handler{
 		DefaultUpstream:           opts.Config.Upstream,
 		HTTPClient:                client,
@@ -56,6 +63,8 @@ func New(opts Options) http.Handler {
 		EndpointModelMaxInflight:  opts.Config.EndpointModelMaxInflight,
 		EndpointModelInflightWait: opts.Config.EndpointModelInflightWait,
 		StreamIncludeUsage:        opts.Config.StreamIncludeUsage,
+		NonStreamTimeout:          opts.Config.UpstreamNonStreamTimeout,
+		StreamIdleTimeout:         opts.Config.UpstreamStreamIdleTimeout,
 		Log:                       log,
 	}
 
@@ -115,14 +124,17 @@ func New(opts Options) http.Handler {
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)
-	mux.Handle("/admin/api/", auth.RequireAdmin(adminTok, adminMux))
+	// Brake on wrong admin tokens: the admin surface can export the whole
+	// upstream pool, so unlimited guessing must not be free.
+	adminBrake := ratelimit.NewFailLimiter(opts.Config.AdminMaxFailPerMin, opts.Config.AdminFailBlock)
+	mux.Handle("/admin/api/", auth.RequireAdminWithBrake(adminTok, adminBrake, adminMux))
 
 	// Metrics (optional). Default: require ADMIN_TOKEN when METRICS_AUTH=true (public admin UI safe).
 	if opts.Metrics != nil && opts.Config.MetricsEnabled {
 		opts.Metrics.SetEnabled(true)
 		h := opts.Metrics.Handler()
 		if opts.Config.MetricsAuth {
-			h = auth.RequireAdmin(adminTok, h)
+			h = auth.RequireAdminWithBrake(adminTok, adminBrake, h)
 		}
 		mux.Handle("GET /metrics", h)
 	}
@@ -267,61 +279,9 @@ func (w *statusWriter) Flush() {
 // Ensure interface for streaming
 var _ http.Flusher = (*statusWriter)(nil)
 
+// RestoreRuntimeSettings seeds live workers from env defaults plus stored
+// overrides. Delegates to runtimecfg so the admin PUT path shares the keys,
+// bounds, and duration parsing.
 func RestoreRuntimeSettings(ctx context.Context, st *store.Store, pool *keypool.Pool, pr *probe.Worker, lc *logclean.Worker, cfg *config.Config) {
-	if v, _ := st.GetMeta(ctx, "probe_enabled"); v != "" {
-		pr.SetEnabled(v == "true" || v == "1")
-	} else {
-		pr.SetEnabled(cfg.ProbeEnabled)
-	}
-	if v, _ := st.GetMeta(ctx, "probe_auto_disable"); v != "" {
-		pool.SetAutoDisable(v == "true" || v == "1")
-	} else {
-		pool.SetAutoDisable(cfg.ProbeAutoDisable)
-	}
-	// interval: meta overrides env default (supports "d" day unit via admin; stored as Go duration)
-	pr.SetInterval(cfg.ProbeInterval)
-	if v, _ := st.GetMeta(ctx, "probe_interval"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute && d <= 365*24*time.Hour {
-			pr.SetInterval(d)
-		}
-	}
-	if v, _ := st.GetMeta(ctx, "probe_smart"); v != "" {
-		pr.SetSmart(v == "true" || v == "1")
-	} else {
-		pr.SetSmart(cfg.ProbeSmart)
-	}
-
-	// Log cleanup: meta overrides env defaults.
-	if lc == nil {
-		return
-	}
-	lc.SetKeep(cfg.LogKeepRequest, cfg.LogKeepSchedule)
-	lc.SetInterval(cfg.LogCleanupInterval)
-	lc.SetEnabled(cfg.LogCleanupEnabled)
-
-	if v, _ := st.GetMeta(ctx, "log_cleanup_enabled"); v != "" {
-		lc.SetEnabled(v == "true" || v == "1")
-	}
-	if v, _ := st.GetMeta(ctx, "log_cleanup_interval"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute {
-			lc.SetInterval(d)
-		}
-	}
-	if v, _ := st.GetMeta(ctx, "log_keep_request"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 100 {
-			lc.SetKeep(n, lc.KeepSchedule())
-		}
-	}
-	if v, _ := st.GetMeta(ctx, "log_keep_schedule"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 100 {
-			lc.SetKeep(lc.KeepRequest(), n)
-		}
-	}
-	if v, _ := st.GetMeta(ctx, "log_cleanup_last_at"); v != "" {
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
-			// seed LastRunAt via a private path — store in worker by running nothing;
-			// LastRunAt is only set after Run; expose via meta in settings instead.
-			_ = t
-		}
-	}
+	(&runtimecfg.Manager{Store: st, Probe: pr, Pool: pool, LogClean: lc, Cfg: cfg}).Restore(ctx)
 }

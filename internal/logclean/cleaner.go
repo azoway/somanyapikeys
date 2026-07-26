@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 // Worker periodically trims request_logs / schedule_logs to configured keep limits.
@@ -89,6 +89,15 @@ func (w *Worker) KeepSchedule() int {
 }
 
 func (w *Worker) Running() bool { return w.running.Load() }
+
+// SeedLastRunAt restores the persisted last-run timestamp at boot so the
+// dashboard does not show "never ran" after a restart.
+func (w *Worker) SeedLastRunAt(t time.Time) {
+	if t.IsZero() {
+		return
+	}
+	w.lastRunAt.CompareAndSwap(0, t.UTC().UnixNano())
+}
 
 func (w *Worker) LastRunAt() *time.Time {
 	n := w.lastRunAt.Load()

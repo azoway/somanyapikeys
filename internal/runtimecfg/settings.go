@@ -1,0 +1,247 @@
+// Package runtimecfg owns the settings that live in the DB and can be changed
+// at runtime from the dashboard. Boot restore and the admin PUT handler share
+// this one implementation so meta keys, bounds, and parsing cannot drift apart.
+package runtimecfg
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/azoway/somanyapikeys/internal/config"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/logclean"
+	"github.com/azoway/somanyapikeys/internal/probe"
+	"github.com/azoway/somanyapikeys/internal/store"
+)
+
+// Meta keys. These strings are the persistence contract; nothing outside this
+// package should spell them.
+const (
+	KeyProbeEnabled       = "probe_enabled"
+	KeyProbeAutoDisable   = "probe_auto_disable"
+	KeyProbeInterval      = "probe_interval"
+	KeyProbeSmart         = "probe_smart"
+	KeyLogCleanupEnabled  = "log_cleanup_enabled"
+	KeyLogCleanupInterval = "log_cleanup_interval"
+	KeyLogKeepRequest     = "log_keep_request"
+	KeyLogKeepSchedule    = "log_keep_schedule"
+	KeyLogCleanupLastAt   = "log_cleanup_last_at"
+)
+
+// Bounds accepted for runtime settings, enforced identically on boot restore
+// and on admin writes.
+const (
+	ProbeIntervalMin = time.Minute
+	ProbeIntervalMax = 365 * 24 * time.Hour
+
+	LogCleanupIntervalMin = time.Minute
+	LogCleanupIntervalMax = 24 * time.Hour
+
+	LogKeepRequestMin  = 100
+	LogKeepRequestMax  = 1_000_000
+	LogKeepScheduleMin = 100
+	LogKeepScheduleMax = 3_000_000
+)
+
+// Manager applies runtime settings to the live workers and persists them.
+type Manager struct {
+	Store    *store.Store
+	Probe    *probe.Worker
+	Pool     *keypool.Pool
+	LogClean *logclean.Worker
+	Cfg      *config.Config
+}
+
+// Patch is a partial update; nil fields are left unchanged.
+type Patch struct {
+	ProbeEnabled       *bool
+	ProbeAutoDisable   *bool
+	ProbeInterval      *string
+	ProbeSmart         *bool
+	LogCleanupEnabled  *bool
+	LogCleanupInterval *string
+	LogKeepRequest     *int
+	LogKeepSchedule    *int
+}
+
+// ValidationError marks a rejected patch value (maps to HTTP 400).
+type ValidationError struct{ Msg string }
+
+func (e *ValidationError) Error() string { return e.Msg }
+
+func invalid(format string, args ...any) error {
+	return &ValidationError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// Restore seeds the live workers from env defaults, then lets stored settings
+// override them. Called once at boot before serving.
+func (m *Manager) Restore(ctx context.Context) {
+	if m == nil || m.Store == nil {
+		return
+	}
+	if m.Probe != nil {
+		m.Probe.SetEnabled(m.Cfg.ProbeEnabled)
+		m.Probe.SetSmart(m.Cfg.ProbeSmart)
+		m.Probe.SetInterval(m.Cfg.ProbeInterval)
+	}
+	if m.Pool != nil {
+		m.Pool.SetAutoDisable(m.Cfg.ProbeAutoDisable)
+	}
+	if m.LogClean != nil {
+		m.LogClean.SetKeep(m.Cfg.LogKeepRequest, m.Cfg.LogKeepSchedule)
+		m.LogClean.SetInterval(m.Cfg.LogCleanupInterval)
+		m.LogClean.SetEnabled(m.Cfg.LogCleanupEnabled)
+	}
+
+	if m.Probe != nil {
+		if v, ok := m.boolMeta(ctx, KeyProbeEnabled); ok {
+			m.Probe.SetEnabled(v)
+		}
+		if v, ok := m.boolMeta(ctx, KeyProbeSmart); ok {
+			m.Probe.SetSmart(v)
+		}
+		if v, _ := m.Store.GetMeta(ctx, KeyProbeInterval); v != "" {
+			if d, err := parseDuration(v, ProbeIntervalMin, ProbeIntervalMax); err == nil {
+				m.Probe.SetInterval(d)
+			}
+		}
+	}
+	if m.Pool != nil {
+		if v, ok := m.boolMeta(ctx, KeyProbeAutoDisable); ok {
+			m.Pool.SetAutoDisable(v)
+		}
+	}
+	if m.LogClean == nil {
+		return
+	}
+	if v, ok := m.boolMeta(ctx, KeyLogCleanupEnabled); ok {
+		m.LogClean.SetEnabled(v)
+	}
+	if v, _ := m.Store.GetMeta(ctx, KeyLogCleanupInterval); v != "" {
+		if d, err := parseDuration(v, LogCleanupIntervalMin, LogCleanupIntervalMax); err == nil {
+			m.LogClean.SetInterval(d)
+		}
+	}
+	keepReq, keepSched := m.LogClean.KeepRequest(), m.LogClean.KeepSchedule()
+	if v, _ := m.Store.GetMeta(ctx, KeyLogKeepRequest); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= LogKeepRequestMin && n <= LogKeepRequestMax {
+			keepReq = n
+		}
+	}
+	if v, _ := m.Store.GetMeta(ctx, KeyLogKeepSchedule); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= LogKeepScheduleMin && n <= LogKeepScheduleMax {
+			keepSched = n
+		}
+	}
+	m.LogClean.SetKeep(keepReq, keepSched)
+	if v, _ := m.Store.GetMeta(ctx, KeyLogCleanupLastAt); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			m.LogClean.SeedLastRunAt(t)
+		}
+	}
+}
+
+// Apply validates a patch, applies it to the live workers, and persists it.
+// A *ValidationError means nothing was applied.
+func (m *Manager) Apply(ctx context.Context, p Patch) error {
+	if m == nil || m.Store == nil {
+		return invalid("settings unavailable")
+	}
+	// Validate everything before touching live state so a rejected field
+	// cannot leave the workers half-updated.
+	var probeInterval, logInterval time.Duration
+	if p.ProbeInterval != nil {
+		d, err := parseDuration(*p.ProbeInterval, ProbeIntervalMin, ProbeIntervalMax)
+		if err != nil {
+			return invalid("invalid probe_interval: %s (use Go duration like 5m, 30m, 1h, 7d; range %s–%s)",
+				err, ProbeIntervalMin, ProbeIntervalMax)
+		}
+		probeInterval = d
+	}
+	if p.LogCleanupInterval != nil {
+		d, err := parseDuration(*p.LogCleanupInterval, LogCleanupIntervalMin, LogCleanupIntervalMax)
+		if err != nil {
+			return invalid("invalid log_cleanup_interval: %s (range %s–%s)",
+				err, LogCleanupIntervalMin, LogCleanupIntervalMax)
+		}
+		logInterval = d
+	}
+	if p.LogKeepRequest != nil && (*p.LogKeepRequest < LogKeepRequestMin || *p.LogKeepRequest > LogKeepRequestMax) {
+		return invalid("log_keep_request must be %d–%d", LogKeepRequestMin, LogKeepRequestMax)
+	}
+	if p.LogKeepSchedule != nil && (*p.LogKeepSchedule < LogKeepScheduleMin || *p.LogKeepSchedule > LogKeepScheduleMax) {
+		return invalid("log_keep_schedule must be %d–%d", LogKeepScheduleMin, LogKeepScheduleMax)
+	}
+
+	if p.ProbeEnabled != nil && m.Probe != nil {
+		m.Probe.SetEnabled(*p.ProbeEnabled)
+		_ = m.Store.SetMeta(ctx, KeyProbeEnabled, strconv.FormatBool(*p.ProbeEnabled))
+	}
+	if p.ProbeAutoDisable != nil && m.Pool != nil {
+		m.Pool.SetAutoDisable(*p.ProbeAutoDisable)
+		_ = m.Store.SetMeta(ctx, KeyProbeAutoDisable, strconv.FormatBool(*p.ProbeAutoDisable))
+	}
+	if p.ProbeSmart != nil && m.Probe != nil {
+		m.Probe.SetSmart(*p.ProbeSmart)
+		_ = m.Store.SetMeta(ctx, KeyProbeSmart, strconv.FormatBool(*p.ProbeSmart))
+	}
+	if p.ProbeInterval != nil && m.Probe != nil {
+		m.Probe.SetInterval(probeInterval)
+		_ = m.Store.SetMeta(ctx, KeyProbeInterval, probeInterval.String())
+	}
+
+	if m.LogClean == nil {
+		return nil
+	}
+	if p.LogCleanupEnabled != nil {
+		m.LogClean.SetEnabled(*p.LogCleanupEnabled)
+		_ = m.Store.SetMeta(ctx, KeyLogCleanupEnabled, strconv.FormatBool(*p.LogCleanupEnabled))
+	}
+	if p.LogCleanupInterval != nil {
+		m.LogClean.SetInterval(logInterval)
+		_ = m.Store.SetMeta(ctx, KeyLogCleanupInterval, logInterval.String())
+	}
+	if p.LogKeepRequest != nil || p.LogKeepSchedule != nil {
+		keepReq, keepSched := m.LogClean.KeepRequest(), m.LogClean.KeepSchedule()
+		if p.LogKeepRequest != nil {
+			keepReq = *p.LogKeepRequest
+		}
+		if p.LogKeepSchedule != nil {
+			keepSched = *p.LogKeepSchedule
+		}
+		m.LogClean.SetKeep(keepReq, keepSched)
+		_ = m.Store.SetMeta(ctx, KeyLogKeepRequest, strconv.Itoa(m.LogClean.KeepRequest()))
+		_ = m.Store.SetMeta(ctx, KeyLogKeepSchedule, strconv.Itoa(m.LogClean.KeepSchedule()))
+	}
+	return nil
+}
+
+func (m *Manager) boolMeta(ctx context.Context, key string) (bool, bool) {
+	v, _ := m.Store.GetMeta(ctx, key)
+	switch v {
+	case "":
+		return false, false
+	case "true", "1":
+		return true, true
+	default:
+		return false, true
+	}
+}
+
+// parseDuration accepts the flexible forms the dashboard offers (including the
+// "7d" day unit) and enforces the bounds shared with boot restore.
+func parseDuration(s string, min, max time.Duration) (time.Duration, error) {
+	d, err := config.ParseFlexibleDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < min {
+		return 0, fmt.Errorf("minimum is %s", min)
+	}
+	if d > max {
+		return 0, fmt.Errorf("maximum is %s", max)
+	}
+	return d, nil
+}

@@ -3,19 +3,20 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/config"
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/logclean"
-	"github.com/azaslaq/somanyapikeys/internal/modelsync"
-	"github.com/azaslaq/somanyapikeys/internal/probe"
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/config"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/logclean"
+	"github.com/azoway/somanyapikeys/internal/modelsync"
+	"github.com/azoway/somanyapikeys/internal/probe"
+	"github.com/azoway/somanyapikeys/internal/runtimecfg"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 type API struct {
@@ -98,7 +99,7 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"probe_running":                a.Probe.Running(),
 		"probe_smart":                  a.Probe.Smart(),
 		"stream_include_usage":         a.Config.StreamIncludeUsage,
-		"key_encryption":               store.EncryptionEnabled(),
+		"key_encryption":               a.Store.EncryptionEnabled(),
 		"async_logs":                   a.Config.AsyncLogs,
 		"metrics_enabled":              a.Config.MetricsEnabled,
 		"metrics_auth":                 a.Config.MetricsAuth,
@@ -156,6 +157,7 @@ func (a *API) getAccessKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.Store.InsertAdminAudit(r.Context(), "access_key_reveal", "access_key", id, "prefix="+ak.KeyPrefix)
+	noStore(w)
 	writeJSON(w, 200, ak)
 }
 
@@ -173,6 +175,7 @@ func (a *API) createAccessKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// full key only in this response
+	noStore(w)
 	writeJSON(w, 200, ak)
 }
 
@@ -240,6 +243,7 @@ func (a *API) getAdminToken(w http.ResponseWriter, r *http.Request) {
 		tok = plain
 	}
 	_ = a.Store.InsertAdminAudit(r.Context(), "admin_token_reveal", "admin_token", 0, "prefix="+store.KeyPrefix(tok))
+	noStore(w)
 	writeJSON(w, 200, map[string]any{
 		"key":        tok,
 		"key_prefix": store.KeyPrefix(tok),
@@ -257,12 +261,20 @@ func (a *API) rotateAdminToken(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Config.SetAdminToken(newTok)
 	_ = a.Store.InsertAdminAudit(r.Context(), "admin_token_rotate", "admin_token", 0, "prefix="+store.KeyPrefix(newTok))
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"ok":         true,
 		"key":        newTok,
 		"key_prefix": store.KeyPrefix(newTok),
 		"message":    "admin token rotated; update browser login and credentials file",
-	})
+	}
+	// A rotate only survives restart when the token lives in the DB: an
+	// ADMIN_TOKEN in the environment wins at bootstrap and would revert it.
+	if a.Config.EnvAdminSet {
+		out["env_override"] = true
+		out["warning"] = "ADMIN_TOKEN is set in the environment and will override this rotation on restart; unset it to keep dashboard rotations"
+	}
+	noStore(w)
+	writeJSON(w, 200, out)
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {
@@ -365,6 +377,11 @@ func (a *API) exportKeys(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Bulk plaintext disclosure of the whole pool: the highest-impact admin
+	// action, so it is audited like the single-key reveals next to it.
+	_ = a.Store.InsertAdminAudit(r.Context(), "keys_export", "api_keys", 0,
+		"count="+strconv.Itoa(len(keys))+" only_enabled="+strconv.FormatBool(onlyEnabled))
+	noStore(w)
 	format := r.URL.Query().Get("format")
 	if format == "json" {
 		writeJSON(w, 200, map[string]any{"keys": keys, "count": len(keys)})
@@ -624,11 +641,11 @@ func (a *API) chatGateway(w http.ResponseWriter, r *http.Request, req chatComple
 	if req.Stream {
 		proxyReq.Header.Set("Accept", "text/event-stream")
 	}
-	// Preserve client IP for gateway IP rate limit / logs when possible.
+	// Preserve the client IP for gateway rate limit / logs. Only an existing
+	// forwarded chain is copied; RemoteAddr carries the peer itself, so
+	// fabricating a header from it would just spoof our own hop.
 	if ip := r.Header.Get("X-Forwarded-For"); ip != "" {
 		proxyReq.Header.Set("X-Forwarded-For", ip)
-	} else if r.RemoteAddr != "" {
-		proxyReq.Header.Set("X-Forwarded-For", r.RemoteAddr)
 	}
 	proxyReq.RemoteAddr = r.RemoteAddr
 	proxyReq.Header.Set("X-Admin-Chat", "1")
@@ -640,7 +657,7 @@ func (a *API) chatGateway(w http.ResponseWriter, r *http.Request, req chatComple
 	}
 
 	// Non-stream: buffer so we can return a stable JSON envelope with gateway meta.
-	rec := httptest.NewRecorder()
+	rec := newResponseBuffer()
 	a.Proxy.ServeHTTP(rec, proxyReq)
 	// Prefer upstream/gateway Content-Type when present.
 	if ct := rec.Header().Get("Content-Type"); ct != "" {
@@ -800,88 +817,42 @@ type settingsReq struct {
 	LogKeepSchedule    *int    `json:"log_keep_schedule"`
 }
 
+// runtime returns the shared settings manager so boot restore and this handler
+// enforce the same keys and bounds.
+func (a *API) runtime() *runtimecfg.Manager {
+	return &runtimecfg.Manager{
+		Store:    a.Store,
+		Probe:    a.Probe,
+		Pool:     a.Pool,
+		LogClean: a.LogClean,
+		Cfg:      a.Config,
+	}
+}
+
 func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req settingsReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	if req.ProbeEnabled != nil {
-		a.Probe.SetEnabled(*req.ProbeEnabled)
-		_ = a.Store.SetMeta(r.Context(), "probe_enabled", strconv.FormatBool(*req.ProbeEnabled))
+	patch := runtimecfg.Patch{
+		ProbeEnabled:       req.ProbeEnabled,
+		ProbeAutoDisable:   req.ProbeAutoDisable,
+		ProbeInterval:      req.ProbeInterval,
+		ProbeSmart:         req.ProbeSmart,
+		LogCleanupEnabled:  req.LogCleanupEnabled,
+		LogCleanupInterval: req.LogCleanupInterval,
+		LogKeepRequest:     req.LogKeepRequest,
+		LogKeepSchedule:    req.LogKeepSchedule,
 	}
-	if req.ProbeAutoDisable != nil {
-		a.Pool.SetAutoDisable(*req.ProbeAutoDisable)
-		_ = a.Store.SetMeta(r.Context(), "probe_auto_disable", strconv.FormatBool(*req.ProbeAutoDisable))
-	}
-	if req.ProbeSmart != nil {
-		a.Probe.SetSmart(*req.ProbeSmart)
-		_ = a.Store.SetMeta(r.Context(), "probe_smart", strconv.FormatBool(*req.ProbeSmart))
-	}
-	if req.ProbeInterval != nil {
-		d, err := config.ParseFlexibleDuration(strings.TrimSpace(*req.ProbeInterval))
-		if err != nil {
-			writeErr(w, 400, "invalid probe_interval, use Go duration like 5m, 30m, 1h, 7d (max 365d)")
+	if err := a.runtime().Apply(r.Context(), patch); err != nil {
+		var ve *runtimecfg.ValidationError
+		if errors.As(err, &ve) {
+			writeErr(w, 400, ve.Msg)
 			return
 		}
-		if d < time.Minute {
-			writeErr(w, 400, "probe_interval minimum is 1m")
-			return
-		}
-		if d > 365*24*time.Hour {
-			writeErr(w, 400, "probe_interval maximum is 365d")
-			return
-		}
-		a.Probe.SetInterval(d)
-		_ = a.Store.SetMeta(r.Context(), "probe_interval", d.String())
-	}
-
-	if a.LogClean != nil {
-		if req.LogCleanupEnabled != nil {
-			a.LogClean.SetEnabled(*req.LogCleanupEnabled)
-			_ = a.Store.SetMeta(r.Context(), "log_cleanup_enabled", strconv.FormatBool(*req.LogCleanupEnabled))
-		}
-		if req.LogCleanupInterval != nil {
-			d, err := time.ParseDuration(strings.TrimSpace(*req.LogCleanupInterval))
-			if err != nil {
-				writeErr(w, 400, "invalid log_cleanup_interval, use Go duration like 1h, 6h")
-				return
-			}
-			if d < time.Minute {
-				writeErr(w, 400, "log_cleanup_interval minimum is 1m")
-				return
-			}
-			if d > 24*time.Hour {
-				writeErr(w, 400, "log_cleanup_interval maximum is 24h")
-				return
-			}
-			a.LogClean.SetInterval(d)
-			_ = a.Store.SetMeta(r.Context(), "log_cleanup_interval", d.String())
-		}
-		keepReq := a.LogClean.KeepRequest()
-		keepSched := a.LogClean.KeepSchedule()
-		changed := false
-		if req.LogKeepRequest != nil {
-			if *req.LogKeepRequest < 100 || *req.LogKeepRequest > 1_000_000 {
-				writeErr(w, 400, "log_keep_request must be 100–1000000")
-				return
-			}
-			keepReq = *req.LogKeepRequest
-			changed = true
-		}
-		if req.LogKeepSchedule != nil {
-			if *req.LogKeepSchedule < 100 || *req.LogKeepSchedule > 3_000_000 {
-				writeErr(w, 400, "log_keep_schedule must be 100–3000000")
-				return
-			}
-			keepSched = *req.LogKeepSchedule
-			changed = true
-		}
-		if changed {
-			a.LogClean.SetKeep(keepReq, keepSched)
-			_ = a.Store.SetMeta(r.Context(), "log_keep_request", strconv.Itoa(a.LogClean.KeepRequest()))
-			_ = a.Store.SetMeta(r.Context(), "log_keep_schedule", strconv.Itoa(a.LogClean.KeepSchedule()))
-		}
+		writeErr(w, 500, err.Error())
+		return
 	}
 	a.getSettings(w, r)
 }
@@ -1239,6 +1210,13 @@ func splitLines(s string) []string {
 		out = append(out, line)
 	}
 	return out
+}
+
+// noStore marks a response as never cacheable. Applied to every endpoint that
+// returns a full secret so proxies and browser caches cannot retain it.
+func noStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
