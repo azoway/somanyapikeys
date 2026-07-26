@@ -158,10 +158,11 @@ func (a *API) batchKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchReq struct {
-	Label      *string `json:"label"`
-	Enabled    *bool   `json:"enabled"`
-	Priority   *int    `json:"priority"`
-	EndpointID *int64  `json:"endpoint_id"`
+	Label       *string `json:"label"`
+	Enabled     *bool   `json:"enabled"`
+	Priority    *int    `json:"priority"`
+	EndpointID  *int64  `json:"endpoint_id"`
+	MaxInflight *int    `json:"max_inflight"`
 }
 
 func (a *API) patchKey(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +179,12 @@ func (a *API) patchKey(w http.ResponseWriter, r *http.Request) {
 	if err := a.Store.UpdateKey(r.Context(), id, req.Label, req.Enabled, req.Priority, req.EndpointID); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.MaxInflight != nil {
+		if err := a.Store.SetKeyMaxInflight(r.Context(), id, *req.MaxInflight); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	k, err := a.Store.GetKey(r.Context(), id)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -89,6 +90,19 @@ type proxyEnv struct {
 	h    *Handler
 }
 
+// requireSockets skips tests that need a real listener when the environment
+// denies binds (sandboxed test runs cannot bind ports; httptest.NewServer
+// would panic and abort the whole test binary). Full socket coverage still
+// runs in CI / normal dev environments.
+func requireSockets(t *testing.T) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot bind sockets in this environment: %v", err)
+	}
+	_ = l.Close()
+}
+
 func newProxyEnv(t *testing.T) *proxyEnv {
 	t.Helper()
 	// httptest upstreams live on 127.0.0.1
@@ -164,6 +178,7 @@ func chatReq(body string) *http.Request {
 }
 
 func TestKeyRotation401Then200(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	keyA := "sk-test-key-aaaa0001"
 	keyB := "sk-test-key-bbbb0002"
@@ -202,6 +217,7 @@ func TestKeyRotation401Then200(t *testing.T) {
 }
 
 func TestRetryAfterPropagatedOn429Final(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "7")
@@ -233,6 +249,7 @@ func TestRetryAfterPropagatedOn429Final(t *testing.T) {
 }
 
 func TestSSEPassThroughByteExact(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	frames := []string{
 		"data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
@@ -276,6 +293,7 @@ func TestSSEPassThroughByteExact(t *testing.T) {
 }
 
 func TestClientCancelNotBlamedOnKey(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	started := make(chan struct{})
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +329,7 @@ func TestClientCancelNotBlamedOnKey(t *testing.T) {
 }
 
 func TestStreamAcquiresInflightLimiter(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	env.h.EndpointModelMaxInflight = 1 // wait=0 → fail fast when full
 	gate := make(chan struct{})
@@ -366,6 +385,7 @@ func TestStreamAcquiresInflightLimiter(t *testing.T) {
 }
 
 func TestInflightFullSwitchesToOtherEndpoint(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	env.h.EndpointModelMaxInflight = 1
 	gate := make(chan struct{})
@@ -417,6 +437,7 @@ func TestInflightFullSwitchesToOtherEndpoint(t *testing.T) {
 }
 
 func TestNonStreamTimeout(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	env.h.NonStreamTimeout = 100 * time.Millisecond
 	env.h.MaxSwitch = 1
@@ -448,6 +469,7 @@ func TestNonStreamTimeout(t *testing.T) {
 }
 
 func TestStreamIdleTimeout(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	env.h.StreamIdleTimeout = 120 * time.Millisecond
 	env.h.MaxSwitch = 1
@@ -514,6 +536,7 @@ func TestNewHTTPClientTimeoutParam(t *testing.T) {
 }
 
 func TestGuardedClientDialGuard(t *testing.T) {
+	requireSockets(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -548,6 +571,7 @@ func TestGuardedClientDialGuard(t *testing.T) {
 }
 
 func TestGuardedClientRedirects(t *testing.T) {
+	requireSockets(t)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -589,6 +613,7 @@ func withAccessKey(r *http.Request, a *store.AccessKeyAuth) *http.Request {
 }
 
 func TestModelAllowlistBlocksWithoutUpstreamCall(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	var upstreamCalls atomic.Int64
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -640,6 +665,7 @@ func TestModelAllowlistBlocksWithoutUpstreamCall(t *testing.T) {
 }
 
 func TestModelAllowlistPassAndAttribution(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"id":"ok","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)
@@ -675,6 +701,7 @@ func TestModelAllowlistPassAndAttribution(t *testing.T) {
 }
 
 func TestEmptyAllowlistAdmitsAllModels(t *testing.T) {
+	requireSockets(t)
 	env := newProxyEnv(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"id":"ok"}`)

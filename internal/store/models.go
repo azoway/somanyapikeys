@@ -42,6 +42,7 @@ type APIKey struct {
 	LastProbedAt  *time.Time `json:"last_probed_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	MaxInflight   int        `json:"max_inflight"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }

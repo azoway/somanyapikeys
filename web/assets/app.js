@@ -177,6 +177,12 @@ const I18N = {
     set_priority: "改优先级",
     key_test_title: "单 Key 对话探测",
     th_priority: "优先级",
+    th_max_inflight: "并发上限",
+    max_inflight_title: "单 Key 并发上限（0 = 不限）；满了跳下一个 Key",
+    set_max_inflight: "改并发上限",
+    prompt_max_inflight: "设置单 Key 并发上限（0 = 不限）",
+    toast_max_inflight_set: "并发上限已设为 {v}",
+    max_inflight_unlimited: "不限",
     th_endpoint: "端点",
     th_status: "状态",
     th_enabled: "启用",
@@ -594,6 +600,12 @@ const I18N = {
     set_priority: "Set priority",
     key_test_title: "Single-key chat probe",
     th_priority: "Priority",
+    th_max_inflight: "Max inflight",
+    max_inflight_title: "Per-key concurrency cap (0 = unlimited); full keys are skipped",
+    set_max_inflight: "Set max inflight",
+    prompt_max_inflight: "Set per-key concurrency cap (0 = unlimited)",
+    toast_max_inflight_set: "Max inflight set to {v}",
+    max_inflight_unlimited: "∞",
     th_endpoint: "Endpoint",
     th_status: "Status",
     th_enabled: "Enabled",
@@ -1080,6 +1092,7 @@ function actionBadge(action) {
     success: "valid",
     fail_switch: "rate_limited",
     fail_final: "invalid",
+    skip_key_inflight: "rate_limited",
   };
   return `<span class="badge badge-${map[action] || "unknown"}">${escapeHtml(action || "—")}</span>`;
 }
@@ -1523,6 +1536,7 @@ function pageKeys() {
         <td class="mono muted">#${k.id}</td>
         <td><span class="key-prefix">${escapeHtml(k.key_prefix)}</span></td>
         <td class="mono" title="${escapeAttr(t("prio_title"))}"><strong>${k.priority ?? 100}</strong></td>
+        <td class="mono" title="${escapeAttr(t("max_inflight_title"))}">${k.max_inflight > 0 ? k.max_inflight : `<span class="muted">${t("max_inflight_unlimited")}</span>`}</td>
         <td class="muted" title="${escapeAttr(k.endpoint_url || "")}">${escapeHtml(k.endpoint_name || shortURL(k.endpoint_url))}</td>
         <td class="muted">${escapeHtml(k.label || "—")}</td>
         <td>${badge(k.status)}</td>
@@ -1536,6 +1550,7 @@ function pageKeys() {
         <td>
           <div class="row-actions">
             <button class="icon-btn" data-prio="${k.id}" title="${escapeAttr(t("set_priority"))}">P</button>
+            <button class="icon-btn" data-max-inflight="${k.id}" title="${escapeAttr(t("set_max_inflight"))}">C</button>
             <button class="icon-btn" data-key-test="${k.id}" title="${escapeAttr(t("key_test_title"))}">${icon("radar")}</button>
             <button class="icon-btn danger" data-del="${k.id}" title="${escapeAttr(t("delete"))}">${icon("trash")}</button>
           </div>
@@ -1593,6 +1608,7 @@ function pageKeys() {
               <th>ID</th>
               <th>Key</th>
               <th>${t("th_priority")}</th>
+              <th title="${escapeAttr(t("max_inflight_title"))}">${t("th_max_inflight")}</th>
               <th>${t("th_endpoint")}</th>
               <th>Label</th>
               <th>${t("th_status")}</th>
@@ -3314,6 +3330,30 @@ function bindPage() {
             body: JSON.stringify({ priority: p }),
           });
           toast(t("toast_priority_set", { p }));
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.querySelectorAll("[data-max-inflight]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.maxInflight);
+        const k = state.keys.find((x) => x.id === id);
+        const v = prompt(t("prompt_max_inflight"), String(k?.max_inflight ?? 0));
+        if (v == null) return;
+        const n = parseInt(v, 10);
+        if (Number.isNaN(n) || n < 0) {
+          toast(t("invalid_number"), "err");
+          return;
+        }
+        try {
+          const updated = await api(`/admin/api/keys/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ max_inflight: n }),
+          });
+          if (k) k.max_inflight = updated?.max_inflight ?? n;
+          toast(t("toast_max_inflight_set", { v: n }));
           render();
         } catch (err) {
           toast(err.message, "err");

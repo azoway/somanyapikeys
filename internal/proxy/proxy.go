@@ -77,6 +77,9 @@ type Handler struct {
 
 	inflightOnce sync.Once
 	inflight     *endpointModelLimiter
+
+	// keyInflight caps concurrent upstream attempts per key (APIKey.MaxInflight).
+	keyInflight keyInflightLimiter
 }
 
 func (h *Handler) nonStreamTimeout() time.Duration {
@@ -152,6 +155,42 @@ func (l *endpointModelLimiter) acquire(ctx context.Context, key string) (release
 		return nil, ctx.Err()
 	case <-timer.C:
 		return nil, errInflightTimeout
+	}
+}
+
+// keyInflightLimiter counts concurrent upstream attempts per key id against the
+// key's own MaxInflight (0 = unlimited). Unlike endpointModelLimiter it never
+// queues: keys on one endpoint share a worker pool (waiting there makes sense),
+// but a saturated *key* says nothing about the other candidates — the scheduler
+// should skip to the next key immediately instead of holding the request.
+// Counter-based (not a channel) because the cap is per key and admin-editable
+// at runtime; shrinking a cap simply lets the excess drain.
+type keyInflightLimiter struct {
+	mu sync.Mutex
+	n  map[int64]int
+}
+
+// tryAcquire reserves a slot for key id when under max; never blocks.
+func (l *keyInflightLimiter) tryAcquire(id int64, max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.n == nil {
+		l.n = make(map[int64]int)
+	}
+	if l.n[id] >= max {
+		return false
+	}
+	l.n[id]++
+	return true
+}
+
+func (l *keyInflightLimiter) release(id int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.n[id] <= 1 {
+		delete(l.n, id) // keep the map from accumulating retired key ids
+	} else {
+		l.n[id]--
 	}
 }
 
@@ -351,6 +390,42 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		keySelectedLogged := false
 		for {
 			attempts++
+
+			// Per-key concurrency cap (MaxInflight, 0 = unlimited). Unlike the
+			// endpoint+model limiter below this NEVER waits: a saturated key says
+			// nothing about the other candidates, so skip straight to the next key
+			// instead of queueing the request on this one.
+			keyHeld := false
+			if key.MaxInflight > 0 {
+				if !h.keyInflight.tryAcquire(key.ID, key.MaxInflight) {
+					msg := fmt.Sprintf("key inflight cap reached (max_inflight=%d)", key.MaxInflight)
+					lastStatus = http.StatusServiceUnavailable
+					lastErrMsg = msg
+					lastBody = []byte(fmt.Sprintf(
+						`{"error":{"message":%q,"type":"gateway_error","code":"key_inflight_full"}}`, msg))
+					lastHdr = http.Header{}
+					lastHdr.Set("Retry-After", "2")
+					lastCapacity = true
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "skip_key_inflight", StatusCode: 503, Classify: store.StatusRateLimited,
+						Message: msg, CreatedAt: time.Now().UTC(),
+					})
+					break // next candidate key
+				}
+				keyHeld = true
+			}
+			// Idempotent: called right after forward returns (streams included —
+			// forward only returns once the upstream body is consumed and closed)
+			// and on the endpoint-limiter failure paths that never reach forward.
+			releaseKey := func() {
+				if keyHeld {
+					keyHeld = false
+					h.keyInflight.release(key.ID)
+				}
+			}
+
 			// Log "selected" once per key pick — not on every capacity same-key retry
 			// (avoids schedule-log stampede under worker saturation).
 			if !keySelectedLogged {
@@ -369,6 +444,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				var acqErr error
 				release, acqErr = lim.acquire(r.Context(), inflightKey(key.EndpointID, mappedModel))
 				if acqErr != nil {
+					// No upstream attempt happens on this key; free its slot on
+					// every sub-path (client-cancel return, respondLast, endpoint switch).
+					releaseKey()
 					if r.Context().Err() != nil {
 						// Client gone while queued — nobody to answer, key not at fault.
 						h.logSchedule(store.ScheduleLog{
@@ -429,6 +507,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if release != nil {
 				release()
 			}
+			// forward has fully consumed (or aborted) the upstream response —
+			// including the streaming body — so the key slot is free now, before
+			// any capacity backoff sleep, exactly like the endpoint limiter above.
+			releaseKey()
 			lat := time.Since(attemptStart)
 			// Client cancel / disconnect is not an upstream failure: no key blame, no metric.
 			clientGone := err != nil && (r.Context().Err() != nil || errors.Is(err, errClientWrite))

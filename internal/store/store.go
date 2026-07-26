@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   last_probed_at TEXT,
   last_error TEXT NOT NULL DEFAULT '',
   cooldown_until TEXT,
+  max_inflight INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -289,6 +290,11 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 	}
 	if !cols["key_hash"] {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !cols["max_inflight"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN max_inflight INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}
@@ -508,7 +514,7 @@ func (s *Store) scanKey(row scannable) (APIKey, error) {
 	err := row.Scan(
 		&k.ID, &k.Key, &k.KeyPrefix, &k.Label, &k.EndpointID, &k.EndpointName, &k.EndpointURL,
 		&k.Priority, &enabled, &k.Status,
-		&k.SuccessCount, &k.FailCount, &lastUsed, &lastProbed, &k.LastError, &cooldown,
+		&k.SuccessCount, &k.FailCount, &lastUsed, &lastProbed, &k.LastError, &cooldown, &k.MaxInflight,
 		&created, &updated,
 	)
 	if err != nil {

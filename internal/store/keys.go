@@ -169,7 +169,7 @@ WHERE `+w, args...).Scan(&total); err != nil {
 	q := fmt.Sprintf(`
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE %s
@@ -198,7 +198,7 @@ func (s *Store) GetKey(ctx context.Context, id int64) (*APIKey, error) {
 	row := s.db.QueryRowContext(ctx, `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.id = ?`, id)
@@ -463,7 +463,7 @@ func (s *Store) pickCandidatesForModelUncached(ctx context.Context, limit int, c
 	q := `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1
@@ -473,8 +473,11 @@ WHERE k.enabled = 1
 ORDER BY
   k.priority DESC` + orderExtra + `,
   CASE k.status WHEN 'valid' THEN 0 WHEN 'unknown' THEN 1 WHEN 'rate_limited' THEN 2 WHEN 'error' THEN 3 ELSE 4 END,
-  k.success_count DESC,
+  CASE WHEN (k.success_count + k.fail_count) = 0 THEN 0.5
+       ELSE CAST(k.success_count AS REAL) / CAST(k.success_count + k.fail_count AS REAL)
+  END DESC,
   k.fail_count ASC,
+  k.success_count DESC,
   k.id ASC
 LIMIT ?`
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -506,7 +509,7 @@ func (s *Store) ListEnabledForProbeSmart(ctx context.Context, smart bool, validS
 	rows, err := s.db.QueryContext(ctx, `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1
@@ -557,7 +560,7 @@ func (s *Store) ListByIDs(ctx context.Context, ids []int64) ([]APIKey, error) {
 	q := fmt.Sprintf(`
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.id IN (%s)`, strings.Join(placeholders, ","))
@@ -661,7 +664,7 @@ func (s *Store) PickKeyForEndpoint(ctx context.Context, endpointID int64) (*APIK
 	row := s.db.QueryRowContext(ctx, `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1 AND k.endpoint_id = ?
@@ -678,7 +681,7 @@ LIMIT 1`, endpointID, now)
 		row2 := s.db.QueryRowContext(ctx, `
 SELECT k.id, k.key_value, k.key_prefix, k.label, k.endpoint_id, COALESCE(e.name,''), COALESCE(e.base_url,''),
        k.priority, k.enabled, k.status, k.success_count, k.fail_count,
-       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, k.created_at, k.updated_at
+       k.last_used_at, k.last_probed_at, k.last_error, k.cooldown_until, COALESCE(k.max_inflight,0), k.created_at, k.updated_at
 FROM api_keys k
 LEFT JOIN endpoints e ON e.id = k.endpoint_id
 WHERE k.enabled = 1 AND k.endpoint_id = ?
@@ -696,4 +699,26 @@ ORDER BY k.priority DESC, k.id ASC LIMIT 1`, endpointID)
 		return nil, err
 	}
 	return &k, nil
+}
+
+// SetKeyMaxInflight sets the per-key concurrent upstream attempt cap (0 = unlimited).
+func (s *Store) SetKeyMaxInflight(ctx context.Context, id int64, n int) error {
+	if n < 0 {
+		return fmt.Errorf("max_inflight must be >= 0")
+	}
+	if n > 10_000 {
+		n = 10_000
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET max_inflight = ?, updated_at = ? WHERE id = ?`, n, fmtTime(nowUTC()), id)
+	if err != nil {
+		return err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return fmt.Errorf("not found")
+	}
+	s.invalidateCandidateCache()
+	return nil
 }
