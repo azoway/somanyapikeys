@@ -12,14 +12,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/metrics"
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/metrics"
+	"github.com/azoway/somanyapikeys/internal/ratelimit"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 // LogSink writes request/schedule logs (sync store or async buffer).
@@ -31,6 +35,14 @@ type LogSink interface {
 var (
 	errInflightTimeout = errors.New("endpoint model inflight wait exceeded")
 	errInflightFull    = errors.New("endpoint model inflight full")
+	// errClientWrite marks a failed write to the downstream client mid-stream;
+	// it must never count against the upstream key.
+	errClientWrite = errors.New("client write failed")
+)
+
+const (
+	defaultNonStreamTimeout  = 300 * time.Second
+	defaultStreamIdleTimeout = 120 * time.Second
 )
 
 type Handler struct {
@@ -51,10 +63,28 @@ type Handler struct {
 	EndpointModelInflightWait time.Duration
 	// StreamIncludeUsage injects stream_options.include_usage on streaming chat requests.
 	StreamIncludeUsage bool
-	Log                *slog.Logger
+	// NonStreamTimeout bounds each non-streaming upstream attempt end-to-end (0 = 300s).
+	NonStreamTimeout time.Duration
+	// StreamIdleTimeout aborts a streaming response when no bytes arrive for this long (0 = 120s).
+	StreamIdleTimeout time.Duration
+	Log               *slog.Logger
 
 	inflightOnce sync.Once
 	inflight     *endpointModelLimiter
+}
+
+func (h *Handler) nonStreamTimeout() time.Duration {
+	if h.NonStreamTimeout > 0 {
+		return h.NonStreamTimeout
+	}
+	return defaultNonStreamTimeout
+}
+
+func (h *Handler) streamIdleTimeout() time.Duration {
+	if h.StreamIdleTimeout > 0 {
+		return h.StreamIdleTimeout
+	}
+	return defaultStreamIdleTimeout
 }
 
 func (h *Handler) limiter() *endpointModelLimiter {
@@ -298,11 +328,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// Soft queue so we do not stampede a shared worker pool (e.g. NIM 48 slots).
+			// Streams hold upstream slots longest, so they must acquire too.
 			var release func()
-			if lim := h.limiter(); lim != nil && !stream {
+			if lim := h.limiter(); lim != nil {
 				var acqErr error
 				release, acqErr = lim.acquire(r.Context(), inflightKey(key.EndpointID, mappedModel))
 				if acqErr != nil {
+					if r.Context().Err() != nil {
+						// Client gone while queued — nobody to answer, key not at fault.
+						h.logSchedule(store.ScheduleLog{
+							RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+							EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+							Action: "client_cancel", Classify: "client_cancel",
+							Message: acqErr.Error(), CreatedAt: time.Now().UTC(),
+						})
+						reqLog.StatusCode = 499
+						reqLog.Attempts = attempts
+						reqLog.ErrorMessage = "client canceled request"
+						finish()
+						return
+					}
 					msg := "upstream capacity: waiting for free slot timed out"
 					if errors.Is(acqErr, errInflightFull) {
 						msg = "upstream capacity: too many in-flight requests for this model"
@@ -316,14 +361,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					lastHdr = http.Header{}
 					lastHdr.Set("Retry-After", "2")
 					lastCapacity = true
+					// This endpoint is saturated; remaining keys on it share the same
+					// worker pool, but candidates on other endpoints may be idle.
+					nextIdx := -1
+					for j := i + 1; j < len(candidates) && j < max; j++ {
+						if candidates[j].EndpointID != key.EndpointID {
+							nextIdx = j
+							break
+						}
+					}
+					action := "fail_final"
+					if nextIdx >= 0 {
+						action = "fail_switch_endpoint"
+					}
 					h.logSchedule(store.ScheduleLog{
 						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-						Action: "fail_final", StatusCode: 503, Classify: store.StatusRateLimited,
+						Action: action, StatusCode: 503, Classify: store.StatusRateLimited,
 						Message: msg, CreatedAt: time.Now().UTC(),
 					})
-					// Do not fan-out more keys — same endpoint is already saturated.
-					goto respondLast
+					if nextIdx < 0 {
+						goto respondLast
+					}
+					// Jump to first candidate on another endpoint (preserve max switch budget via i).
+					i = nextIdx - 1
+					break
 				}
 			}
 
@@ -333,10 +395,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				release()
 			}
 			lat := time.Since(attemptStart)
-			if h.Metrics != nil {
+			// Client cancel / disconnect is not an upstream failure: no key blame, no metric.
+			clientGone := err != nil && (r.Context().Err() != nil || errors.Is(err, errClientWrite))
+			if h.Metrics != nil && !clientGone {
 				h.Metrics.ObserveUpstream(err == nil && status >= 200 && status < 300, lat)
 			}
 			latMs := lat.Milliseconds()
+
+			if clientGone {
+				h.logSchedule(store.ScheduleLog{
+					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+					Action: "client_cancel", StatusCode: status, Classify: "client_cancel",
+					Message: err.Error(), LatencyMs: latMs, CreatedAt: time.Now().UTC(),
+				})
+				reqLog.StatusCode = 499 // client closed request
+				reqLog.Attempts = attempts
+				reqLog.KeyID = &key.ID
+				reqLog.KeyPrefix = key.KeyPrefix
+				reqLog.EndpointID = &key.EndpointID
+				reqLog.EndpointURL = base
+				reqLog.MappedModel = mappedModel
+				reqLog.ErrorMessage = err.Error()
+				finish()
+				return
+			}
 
 			if err != nil {
 				cr := keypool.Classify(0, err.Error())
@@ -680,7 +763,18 @@ func (h *Handler) forward(
 		url += "?" + q
 	}
 
-	req, err := http.NewRequestWithContext(ctx, orig.Method, url, bytes.NewReader(body))
+	// Per-attempt deadline: non-stream gets a hard timeout covering headers and
+	// full body read; streams get a cancelable context driven by the idle watchdog.
+	attemptCtx := ctx
+	var cancelAttempt context.CancelFunc
+	if stream {
+		attemptCtx, cancelAttempt = context.WithCancel(ctx)
+	} else {
+		attemptCtx, cancelAttempt = context.WithTimeout(ctx, h.nonStreamTimeout())
+	}
+	defer cancelAttempt()
+
+	req, err := http.NewRequestWithContext(attemptCtx, orig.Method, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -701,6 +795,9 @@ func (h *Handler) forward(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if !stream && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return 0, nil, nil, fmt.Errorf("upstream timeout after %s: %w", h.nonStreamTimeout(), err)
+		}
 		return 0, nil, nil, err
 	}
 
@@ -717,6 +814,15 @@ func (h *Handler) forward(
 		w.Header().Set("X-Gateway-Upstream-Status", fmt.Sprintf("%d", resp.StatusCode))
 		w.WriteHeader(resp.StatusCode)
 		flusher, _ := w.(http.Flusher)
+		// Idle watchdog: cancel the upstream request when no bytes arrive for
+		// streamIdleTimeout, so a stalled body cannot pin the inflight slot forever.
+		idle := h.streamIdleTimeout()
+		var idleFired atomic.Bool
+		watchdog := time.AfterFunc(idle, func() {
+			idleFired.Store(true)
+			cancelAttempt()
+		})
+		defer watchdog.Stop()
 		// Ring-buffer the tail of the SSE stream so late usage events are kept.
 		const maxUsageCapture = 256 << 10 // 256 KiB
 		ring := newByteRing(maxUsageCapture)
@@ -724,9 +830,10 @@ func (h *Handler) forward(
 		for {
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
+				watchdog.Reset(idle)
 				ring.Write(buf[:n])
 				if _, werr := w.Write(buf[:n]); werr != nil {
-					return resp.StatusCode, ring.Bytes(), resp.Header, werr
+					return resp.StatusCode, ring.Bytes(), resp.Header, fmt.Errorf("%w: %v", errClientWrite, werr)
 				}
 				if flusher != nil {
 					flusher.Flush()
@@ -736,14 +843,28 @@ func (h *Handler) forward(
 				if readErr == io.EOF {
 					return resp.StatusCode, ring.Bytes(), resp.Header, nil
 				}
+				if idleFired.Load() && ctx.Err() == nil {
+					return resp.StatusCode, ring.Bytes(), resp.Header,
+						fmt.Errorf("upstream stream idle timeout after %s: %w", idle, readErr)
+				}
 				return resp.StatusCode, ring.Bytes(), resp.Header, readErr
 			}
 		}
 	}
 
 	defer resp.Body.Close()
+	if stream {
+		// Error-status fallthrough on a stream request has no attempt deadline;
+		// bound the (small) error body read so it cannot stall forever.
+		t := time.AfterFunc(h.streamIdleTimeout(), cancelAttempt)
+		defer t.Stop()
+	}
 	respBody, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
+		if !stream && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return resp.StatusCode, nil, resp.Header,
+				fmt.Errorf("upstream timeout after %s: %w", h.nonStreamTimeout(), err)
+		}
 		return resp.StatusCode, nil, resp.Header, err
 	}
 	return resp.StatusCode, respBody, resp.Header, nil
@@ -785,8 +906,8 @@ func injectStreamIncludeUsage(body []byte) ([]byte, bool) {
 	if len(body) == 0 {
 		return body, false
 	}
-	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
+	m, err := decodeJSONObject(body)
+	if err != nil {
 		return body, false
 	}
 	stream, _ := m["stream"].(bool)
@@ -896,8 +1017,8 @@ func rewriteModelInBody(body []byte, target string) ([]byte, bool) {
 	if len(body) == 0 || strings.TrimSpace(target) == "" {
 		return body, false
 	}
-	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
+	m, err := decodeJSONObject(body)
+	if err != nil {
 		return body, false
 	}
 	m["model"] = target
@@ -908,19 +1029,21 @@ func rewriteModelInBody(body []byte, target string) ([]byte, bool) {
 	return out, true
 }
 
+// decodeJSONObject parses with UseNumber so large ints / number formatting
+// survive the re-marshal round-trip (float64 would corrupt them).
+func decodeJSONObject(body []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// clientIP delegates to ratelimit.ClientIP so client-IP trust policy is centralized.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return ratelimit.ClientIP(r)
 }
 
 func newRequestID() string {
@@ -982,7 +1105,17 @@ func (h *Handler) log() *slog.Logger {
 }
 
 func NewHTTPClient(timeout time.Duration, maxConns int) *http.Client {
-	_ = timeout
+	return NewGuardedHTTPClient(timeout, maxConns, nil)
+}
+
+// NewGuardedHTTPClient builds the upstream client. timeout > 0 overrides the
+// default 120s ResponseHeaderTimeout (no whole-request Timeout: streams may
+// legitimately run long; body pacing is the handler's NonStreamTimeout /
+// StreamIdleTimeout job). dialGuard, when non-nil, runs before every outbound
+// connect with the post-resolution "ip:port" address and again on each
+// redirect hop's host; a guard error aborts the dial / redirect. Redirects
+// are capped at 5 hops.
+func NewGuardedHTTPClient(timeout time.Duration, maxConns int, dialGuard func(network, address string) error) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if maxConns > 0 {
 		tr.MaxIdleConns = maxConns
@@ -993,11 +1126,51 @@ func NewHTTPClient(timeout time.Duration, maxConns int) *http.Client {
 		}
 	}
 	tr.IdleConnTimeout = 90 * time.Second
-	tr.ResponseHeaderTimeout = 120 * time.Second
-	return &http.Client{
+	if timeout > 0 {
+		tr.ResponseHeaderTimeout = timeout
+	} else {
+		tr.ResponseHeaderTimeout = 120 * time.Second
+	}
+	client := &http.Client{
 		Transport: tr,
 		Timeout:   0,
 	}
+	if dialGuard != nil {
+		dialer := &net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+			// Control runs after DNS resolution, so the guard sees the real
+			// "ip:port" it is about to connect to (DNS-rebinding safe).
+			Control: func(network, address string, _ syscall.RawConn) error {
+				return dialGuard(network, address)
+			},
+		}
+		tr.DialContext = dialer.DialContext
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if err := dialGuard("tcp", guardHostPort(req.URL)); err != nil {
+				return fmt.Errorf("redirect to %s refused: %w", req.URL.Host, err)
+			}
+			return nil
+		}
+	}
+	return client
+}
+
+// guardHostPort returns "host:port" for a redirect target, defaulting the port
+// from the scheme so the guard sees the same shape as a dial address.
+func guardHostPort(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // ParseRetryAfterSeconds is a helper for tests.
