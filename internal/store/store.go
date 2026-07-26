@@ -91,6 +91,12 @@ func open(path string, opts *OpenOptions) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Now that crypto is configured and the schema exists, re-seal any legacy
+	// enc:v1 records to enc:v2 (no-op when encryption is off or v2 unavailable).
+	if err := s.migrateLegacyEncRecords(context.Background(), nil); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	// DB + WAL sidecars + credentials: 0600 so local multi-user hosts cannot read secrets.
 	RestrictDataFiles(path)
 	return s, nil
