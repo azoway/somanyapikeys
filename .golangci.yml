@@ -1,0 +1,36 @@
+version: "2"
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    # Gateway-specific: this process handles secrets, makes outbound requests,
+    # and runs concurrent workers, so these three earn their keep.
+    - bodyclose
+    - copyloopvar
+    - noctx
+
+  settings:
+    staticcheck:
+      checks:
+        - all
+        # Package comments are not a convention in this repo.
+        - -ST1000
+
+  exclusions:
+    rules:
+      # httptest.NewRequest and Client.Get are idiomatic in tests; requiring the
+      # WithContext variants there is churn, and teardown errors are ignored on
+      # purpose.
+      - path: _test\.go
+        linters:
+          - noctx
+          - bodyclose
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt

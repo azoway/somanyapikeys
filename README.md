@@ -98,7 +98,7 @@ GATEWAY_ACCESS_KEY=sk-gw-…
 KEY_ENCRYPTION_SECRET=sk-enc-…
 ```
 
-3. 落盘加密密钥同时保存在 **`data/key_encryption.secret`**（`0600`），重启时自动加载。
+3. 落盘加密密钥保存在 **`data/key_encryption.secret`**（`0600`）；同目录还会生成 **`data/key_encryption.salt`**（`0600`，`enc:v2:` 记录的 PBKDF2 盐）。两个文件重启时自动加载，**缺一不可**。
 4. 打开管理台：<http://localhost:8080/> ，用 `ADMIN_TOKEN` 登录。
 5. 在 **Key列表 / 导入** 粘贴上游厂商 Key，绑定端点与优先级。
 6. 客户端使用 `GATEWAY_ACCESS_KEY`（或总览里新建的访问密钥）请求 `/v1`。
@@ -179,9 +179,10 @@ print(client.chat.completions.create(
 docker compose up -d --build
 ```
 
-- Token / 加密密钥均可留空：首次启动写入卷内 `data/credentials.txt` 与 `data/key_encryption.secret`。
+- Token / 加密密钥均可留空：首次启动写入卷内 `data/credentials.txt`、`data/key_encryption.secret` 与 `data/key_encryption.salt`。
 - 查看：`docker compose logs -f`（日志仅 prefix）或进入数据卷读 credentials。
 - 需要固定密钥时再设置环境变量 `ADMIN_TOKEN`、`KEY_ENCRYPTION_SECRET` 等（强随机，勿用模板字面量）。
+- 盐没有对应的环境变量，只以文件形式存在于数据卷——**数据卷必须持久化且可写**，否则每次重建都会生成新盐，已有 `enc:v2:` 记录随之报废。
 
 ```bash
 docker compose exec gateway cat /app/data/credentials.txt
@@ -287,7 +288,7 @@ api.example.com {
 | `UPSTREAM` | `https://integrate.api.nvidia.com/v1` | 默认上游（系统端点） |
 | `ADMIN_TOKEN` | _(空 → 首次随机生成)_ | 管理台登录；生成 `sk-admin-…` → credentials |
 | `GATEWAY_TOKEN` | _(空)_ | 可选：首条访问密钥 / 遗留 `/v1` 回退；空则生成 `sk-gw-…` |
-| `KEY_ENCRYPTION_SECRET` | _(空 → 首次随机生成)_ | 落盘 AES-GCM；生成 `sk-enc-…` → `key_encryption.secret` + credentials |
+| `KEY_ENCRYPTION_SECRET` | _(空 → 首次随机生成)_ | 落盘 AES-GCM；生成 `sk-enc-…` → `key_encryption.secret` + credentials。启用时还会在同目录建立 `key_encryption.salt`（`enc:v2:` 的 PBKDF2 盐，无对应环境变量，仅文件） |
 | `DB_PATH` | `./data/gateway.db` | SQLite 路径 |
 | `RETRY_MAX_KEY_SWITCHES` | `5` | 单请求最多换 Key 次数（账号/Key 级失败；**容量类错误不按此扫同端点 Key**） |
 | `RATE_LIMIT_COOLDOWN` | `60s` | 上游 429 冷却 |
@@ -334,13 +335,21 @@ api.example.com {
 
 | 文件 | 权限 | 说明 |
 |------|------|------|
-| `gateway.db`（及 `-wal` / `-shm`） | `0600` | 业务库；密钥材料可为 `enc:v1:…` 密文 |
+| `gateway.db`（及 `-wal` / `-shm`） | `0600` | 业务库；密钥材料可为 `enc:v2:…` 密文（当前写入格式）或 `enc:v1:…`（历史记录，永久可读） |
 | `credentials.txt` | `0600` | 首次生成的 Admin / 访问密钥 / 加密密钥（**勿提交 Git**） |
 | `key_encryption.secret` | `0600` | 落盘加密密钥；与 DB **分开存放**，重启必需 |
+| `key_encryption.salt` | `0600` | `enc:v2:` 的 PBKDF2 盐（16 字节，hex 编码）；同样与 DB 分开存放，**重启必需**，重要性与 secret 等同 |
 
 启动时会将目录收紧为 `0700`、上述文件为 `0600`。
 
-**备份**：请同时备份 SQLite 与 `key_encryption.secret`（以及你保存的 `credentials.txt`）。丢失加密密钥将无法解密库内已加密字段。
+### 关于 `key_encryption.salt`
+
+- **升级后首次启动会自动创建**：库已存在也不用手工干预，启动时若没有盐文件就随机生成一份并写入 `DB_PATH` 所在目录——因此**该目录必须可写**，否则启动失败。此时库内只有 `enc:v1:` 记录（解密只依赖 secret），不受影响；之后的新写入才是 `enc:v2:`。
+- **盐丢失不会让启动失败**：找不到盐文件就当作首次使用，重新生成一份并继续启动（只留一条 WARN 日志）。但用旧盐加密的 `enc:v2:` 记录从此**永久无法解密**，且要等到读取那条记录时才会报错。所以备份纪律必须按「和 secret 一样重要」执行，不能指望启动时的报错兜底。
+- **盐损坏会让启动直接失败**：内容不是 16 字节 hex 时，程序拒绝用新盐覆盖（那等于报废全部 `enc:v2:` 记录），报错要求从备份恢复。
+- `enc:v1:` 历史记录只需要 `key_encryption.secret`；`enc:v2:` 需要 secret **与** salt 两者齐全。
+
+**备份**：请同时备份 SQLite、`key_encryption.secret` 与 `key_encryption.salt`（以及你保存的 `credentials.txt`）。**丢失加密密钥或盐中的任意一个，都将无法解密库内 `enc:v2:` 字段。**
 
 ---
 
@@ -404,7 +413,7 @@ api.example.com {
 - **无默认弱口令**：`change-me-*` 字面量会启动失败；推荐 Token / 加密密钥留空，首次随机生成。
 - **日志脱敏**：FIRST RUN 只打 prefix；完整密钥仅在 `credentials.txt`（`0600`）。
 - **文件权限**：数据目录 `0700`，库与凭证 `0600`（启动自动收紧）。
-- **落盘加密默认开启**：首次生成 `KEY_ENCRYPTION_SECRET`；备份务必包含 `key_encryption.secret`。
+- **落盘加密默认开启**：首次生成 `KEY_ENCRYPTION_SECRET`；新写入采用 `enc:v2:`（PBKDF2-HMAC-SHA256 派生密钥 + 持久化盐），历史 `enc:v1:` 记录永久可读。备份务必同时包含 `key_encryption.secret` 与 `key_encryption.salt`——丢失任一，`enc:v2:` 密钥材料都无法恢复。
 - **部署模型**：默认本地 HTTP；TLS / 域名由 Caddy/Nginx 等处理。支持**整站公网**（管理台 + `/v1`）或仅暴露 API（见上文 Caddy 场景 A / B）。
 - **Admin 公网可用但失陷代价高**：可 export 全部上游 Key、配置自定义端点（出站带 Key）。务必使用强随机 `ADMIN_TOKEN`、HTTPS，并避免在公共电脑保存 Token。
 - **`/healthz` 公开无鉴权**：仅存活探测，可安全给负载均衡使用。

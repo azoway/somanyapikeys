@@ -15,14 +15,14 @@ type Worker struct {
 	Store *store.Store
 	Log   *slog.Logger
 
-	enabled       atomic.Bool
-	running       atomic.Bool
-	interval      atomic.Int64 // nanoseconds
-	keepRequest   atomic.Int64
-	keepSchedule  atomic.Int64
-	lastRunAt     atomic.Int64 // unix nano
-	lastDeletedR  atomic.Int64
-	lastDeletedS  atomic.Int64
+	enabled      atomic.Bool
+	running      atomic.Bool
+	interval     atomic.Int64 // nanoseconds
+	keepRequest  atomic.Int64
+	keepSchedule atomic.Int64
+	lastRunAt    atomic.Int64 // unix nano
+	lastDeletedR atomic.Int64
+	lastDeletedS atomic.Int64
 
 	kick chan struct{}
 	mu   sync.Mutex

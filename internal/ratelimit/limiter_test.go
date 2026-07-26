@@ -13,8 +13,10 @@ func TestPerIPAllow(t *testing.T) {
 		t.Fatal("zero should be nil")
 	}
 	p := NewPerIP(2)
-	if !p.Allow("1.1.1.1") || !p.Allow("1.1.1.1") {
-		t.Fatal("first two ok")
+	for i := range 2 {
+		if !p.Allow("1.1.1.1") {
+			t.Fatalf("request %d within limit should pass", i+1)
+		}
 	}
 	if p.Allow("1.1.1.1") {
 		t.Fatal("third should block")

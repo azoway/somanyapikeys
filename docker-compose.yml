@@ -12,7 +12,8 @@ services:
       LISTEN: ":8080"
       UPSTREAM: "https://integrate.api.nvidia.com/v1"
       # Leave empty: first start generates admin token, /v1 access key, KEY_ENCRYPTION_SECRET
-      # (data/credentials.txt + data/key_encryption.secret). Do not use change-me-* values.
+      # (data/credentials.txt + data/key_encryption.secret + data/key_encryption.salt).
+      # Do not use change-me-* values.
       ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
       GATEWAY_TOKEN: "${GATEWAY_TOKEN:-}"
       KEY_ENCRYPTION_SECRET: "${KEY_ENCRYPTION_SECRET:-}"

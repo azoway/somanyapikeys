@@ -175,7 +175,6 @@ func (w *Worker) runKeys(ctx context.Context, keys []store.APIKey) (*RunResult, 
 	var mu sync.Mutex
 
 	for _, k := range keys {
-		k := k
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -344,7 +343,7 @@ func (w *Worker) ChatTest(ctx context.Context, keyID int64, opts ChatTestOpts) (
 		}
 		return out, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out.StatusCode = resp.StatusCode
 	out.ResponseBody = truncate(string(body), 4000)
@@ -414,7 +413,7 @@ func (w *Worker) probeOne(ctx context.Context, k store.APIKey) (bool, keypool.Cl
 	if err != nil {
 		return false, keypool.ClassifyResult{Status: store.StatusError, Message: err.Error(), Retryable: true}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return InterpretProbeResponse(resp.StatusCode, string(body))
 }

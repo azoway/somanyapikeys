@@ -89,7 +89,7 @@ func (d *Discoverer) DiscoverEndpoint(ctx context.Context, endpointID int64) (*D
 		res.Error = err.Error()
 		return res, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(body))

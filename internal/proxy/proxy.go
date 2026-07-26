@@ -802,7 +802,7 @@ func (h *Handler) forward(
 	}
 
 	if stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		for k, vv := range resp.Header {
 			if isHopHeader(k) {
 				continue
@@ -852,7 +852,7 @@ func (h *Handler) forward(
 		}
 	}
 
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if stream {
 		// Error-status fallthrough on a stream request has no attempt deadline;
 		// bound the (small) error body read so it cannot stall forever.
