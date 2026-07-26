@@ -60,8 +60,8 @@ func GenerateAdminToken() (string, error) {
 }
 
 // EnsureAccessKeysSchema creates the client access_keys table.
-func (s *Store) EnsureAccessKeysSchema() error {
-	_, err := s.db.Exec(`
+func (s *Store) EnsureAccessKeysSchema(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS access_keys (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key_value TEXT NOT NULL UNIQUE,
@@ -89,18 +89,18 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DES
 		return err
 	}
 	// Migration for existing DBs created before rate_limit_per_min.
-	cols, err := s.tableColumns("access_keys")
+	cols, err := s.tableColumns(ctx, "access_keys")
 	if err != nil {
 		return err
 	}
 	if !cols["rate_limit_per_min"] {
-		if _, err := s.db.Exec(`ALTER TABLE access_keys ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE access_keys ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}
 	// Backfill key_hash for legacy rows so lookups take the indexed fast path.
 	// Single connection: collect first, then update — never query with a cursor open.
-	rows, err := s.db.Query(`SELECT id, key_value FROM access_keys WHERE key_hash = '' OR key_hash IS NULL`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, key_value FROM access_keys WHERE key_hash = '' OR key_hash IS NULL`)
 	if err != nil {
 		return err
 	}
@@ -115,14 +115,14 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DES
 			todo = append(todo, p)
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	for _, p := range todo {
 		plain, err := s.openKey(p.val)
 		if err != nil {
 			// Encrypted row without a usable secret: leave for the slow path.
 			continue
 		}
-		if _, err := s.db.Exec(`UPDATE access_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE access_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id); err != nil {
 			return err
 		}
 	}
@@ -266,7 +266,7 @@ FROM access_keys WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []AccessKey
 	for rows.Next() {
 		var k AccessKey
@@ -471,7 +471,7 @@ SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enab
 		var rpm int
 		var stored string
 		if err := rows.Scan(&id, &rpm, &stored); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			s.mu.RUnlock()
 			return nil, err
 		}
@@ -485,7 +485,7 @@ SELECT id, COALESCE(rate_limit_per_min,0), key_value FROM access_keys WHERE enab
 		}
 	}
 	err = rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
@@ -527,7 +527,7 @@ func secureEqual(a, b string) bool {
 
 // Meta helpers for bootstrap admin token storage.
 const (
-	MetaAdminToken     = "admin_token"
-	MetaBootstrapDone  = "bootstrap_done"
+	MetaAdminToken      = "admin_token"
+	MetaBootstrapDone   = "bootstrap_done"
 	MetaCredentialsNote = "credentials_file"
 )

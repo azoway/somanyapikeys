@@ -16,7 +16,7 @@ FROM endpoints ORDER BY is_system DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Endpoint
 	for rows.Next() {
 		e, err := scanEndpoint(rows)
@@ -45,7 +45,7 @@ FROM endpoints WHERE id = ?`, id)
 }
 
 func (s *Store) CreateEndpoint(ctx context.Context, name, baseURL string) (*Endpoint, error) {
-	base, err := ValidateEndpointURL(baseURL, s.allowPrivateEndpoints())
+	base, err := ValidateEndpointURL(ctx, baseURL, s.allowPrivateEndpoints())
 	if err != nil {
 		return nil, err
 	}

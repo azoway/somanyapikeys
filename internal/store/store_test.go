@@ -294,9 +294,9 @@ func TestPickCandidatesCache(t *testing.T) {
 	eps, _ := st.ListEndpoints(ctx)
 	epID := eps[0].ID
 	if _, err := st.ImportKeys(ctx, ImportOpts{
-		Keys: []string{"nvapi-cache-test-key-aaaaaaaaaaaaaaaa"},
+		Keys:       []string{"nvapi-cache-test-key-aaaaaaaaaaaaaaaa"},
 		EndpointID: epID,
-		Priority: 10,
+		Priority:   10,
 	}); err != nil {
 		t.Fatal(err)
 	}

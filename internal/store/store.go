@@ -15,21 +15,21 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
-	mu sync.RWMutex
+	db     *sql.DB
+	dbPath string // needed to locate the sidecar encryption secret / salt files
+	mu     sync.RWMutex
 
 	// Short-lived cache for PickCandidatesForModel (hot path on every /v1 request).
 	// Invalidated on key/endpoint/model-map/discovery mutations.
 	candCacheMu sync.Mutex
 	candCache   map[string]candCacheEntry
 
-	// crypto is this store's at-rest encryption state. Plain Open wires it to the
-	// process-wide default (configured by the deprecated package-level
-	// SetKeyEncryptionSecret); OpenWithOptions gives the store a private state.
-	crypto *cryptoState
+	// crypto is this store's at-rest encryption state; the zero value means
+	// plaintext. Set via OpenWithOptions or SetKeyEncryptionSecret.
+	crypto cryptoState
 
-	// allowPrivate overrides the deprecated package-level AllowPrivateEndpoints
-	// when non-nil (set via OpenWithOptions or SetAllowPrivateEndpoints).
+	// allowPrivate is this store's SSRF policy (nil = deny, the safe default);
+	// set via OpenWithOptions or SetAllowPrivateEndpoints.
 	allowPrivate atomic.Pointer[bool]
 
 	// accessKeyHashGap counts enabled access_keys rows with an empty key_hash.
@@ -47,12 +47,13 @@ type OpenOptions struct {
 	AllowPrivateEndpoints bool
 }
 
+// Open is the convenience constructor: no at-rest encryption and no
+// private-endpoint allowance. Use OpenWithOptions to set either.
 func Open(path string) (*Store, error) {
 	return open(path, nil)
 }
 
-// OpenWithOptions opens a store with per-instance crypto and SSRF policy,
-// replacing the deprecated AllowPrivateEndpoints / SetKeyEncryptionSecret globals.
+// OpenWithOptions opens a store with its own crypto and SSRF policy.
 func OpenWithOptions(path string, opts OpenOptions) (*Store, error) {
 	return open(path, &opts)
 }
@@ -76,18 +77,17 @@ func open(path string, opts *OpenOptions) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &Store{db: db, crypto: defaultCrypto}
+	s := &Store{db: db, dbPath: path}
 	if opts != nil {
-		cs := &cryptoState{}
-		if err := cs.configure(opts.KeyEncryptionSecret); err != nil {
+		// Resolves (and on first use creates) the enc:v2 salt beside the DB.
+		if err := s.SetKeyEncryptionSecret(opts.KeyEncryptionSecret); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		s.crypto = cs
 		v := opts.AllowPrivateEndpoints
 		s.allowPrivate.Store(&v)
 	}
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func open(path string, opts *OpenOptions) (*Store, error) {
 	return s, nil
 }
 
-// RestrictDataFiles chmods SQLite files, credentials, and encryption secret under the DB directory to 0600.
+// RestrictDataFiles chmods SQLite files, credentials, and encryption secret/salt under the DB directory to 0600.
 // Safe to call repeatedly (e.g. after bootstrap writes credentials.txt).
 func RestrictDataFiles(dbPath string) {
 	restrictFileMode(dbPath, 0o600)
@@ -108,6 +108,7 @@ func RestrictDataFiles(dbPath string) {
 	}
 	restrictFileMode(filepath.Join(dir, "credentials.txt"), 0o600)
 	restrictFileMode(filepath.Join(dir, KeyEncryptionSecretFile), 0o600)
+	restrictFileMode(filepath.Join(dir, KeyEncryptionSaltFile), 0o600)
 }
 
 func restrictFileMode(path string, mode os.FileMode) {
@@ -122,7 +123,7 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
+func (s *Store) migrate(ctx context.Context) error {
 	schema := `
 CREATE TABLE IF NOT EXISTS endpoints (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -226,11 +227,11 @@ CREATE TABLE IF NOT EXISTS model_maps (
   UNIQUE(client_model, endpoint_id)
 );
 `
-	if _, err := s.db.Exec(schema); err != nil {
+	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
 	// Upgrade columns before creating indexes that reference them.
-	if err := s.ensureColumns(); err != nil {
+	if err := s.ensureColumns(ctx); err != nil {
 		return err
 	}
 	indexes := `
@@ -245,41 +246,41 @@ CREATE INDEX IF NOT EXISTS idx_sched_logs_rid ON schedule_logs(request_id);
 CREATE INDEX IF NOT EXISTS idx_discovered_models_ep ON discovered_models(endpoint_id);
 CREATE INDEX IF NOT EXISTS idx_model_maps_client ON model_maps(client_model);
 `
-	if _, err := s.db.Exec(indexes); err != nil {
+	if _, err := s.db.ExecContext(ctx, indexes); err != nil {
 		return err
 	}
-	if err := s.EnsureAccessKeysSchema(); err != nil {
+	if err := s.EnsureAccessKeysSchema(ctx); err != nil {
 		return err
 	}
-	if err := s.seedTokenTotals(); err != nil {
+	if err := s.seedTokenTotals(ctx); err != nil {
 		return err
 	}
-	return s.seedDefaultEndpoint()
+	return s.seedDefaultEndpoint(ctx)
 }
 
-func (s *Store) ensureColumns() error {
+func (s *Store) ensureColumns(ctx context.Context) error {
 	// Upgrade older DBs that lack endpoint_id / priority / key_hash
-	cols, err := s.tableColumns("api_keys")
+	cols, err := s.tableColumns(ctx, "api_keys")
 	if err != nil {
 		return err
 	}
 	if !cols["endpoint_id"] {
-		if _, err := s.db.Exec(`ALTER TABLE api_keys ADD COLUMN endpoint_id INTEGER NOT NULL DEFAULT 1`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN endpoint_id INTEGER NOT NULL DEFAULT 1`); err != nil {
 			return err
 		}
 	}
 	if !cols["priority"] {
-		if _, err := s.db.Exec(`ALTER TABLE api_keys ADD COLUMN priority INTEGER NOT NULL DEFAULT 100`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN priority INTEGER NOT NULL DEFAULT 100`); err != nil {
 			return err
 		}
 	}
 	if !cols["key_hash"] {
-		if _, err := s.db.Exec(`ALTER TABLE api_keys ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
 	// Backfill hashes for plaintext rows (encrypted rows without hash need re-import).
-	rows, err := s.db.Query(`SELECT id, key_value FROM api_keys WHERE key_hash = '' OR key_hash IS NULL`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, key_value FROM api_keys WHERE key_hash = '' OR key_hash IS NULL`)
 	if err == nil {
 		type pair struct {
 			id  int64
@@ -292,29 +293,29 @@ func (s *Store) ensureColumns() error {
 				todo = append(todo, p)
 			}
 		}
-		rows.Close()
+		_ = rows.Close()
 		for _, p := range todo {
 			plain, err := s.openKey(p.val)
 			if err != nil {
 				continue
 			}
-			_, _ = s.db.Exec(`UPDATE api_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id)
+			_, _ = s.db.ExecContext(ctx, `UPDATE api_keys SET key_hash = ? WHERE id = ?`, HashKey(plain), p.id)
 		}
 	}
-	_, _ = s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash) WHERE key_hash != ''`)
-	logCols, err := s.tableColumns("request_logs")
+	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash) WHERE key_hash != ''`)
+	logCols, err := s.tableColumns(ctx, "request_logs")
 	if err != nil {
 		return err
 	}
 	if !logCols["mapped_model"] {
-		if _, err := s.db.Exec(`ALTER TABLE request_logs ADD COLUMN mapped_model TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE request_logs ADD COLUMN mapped_model TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
 	// Token usage columns (OpenAI-compatible usage from upstream responses).
 	for _, col := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 		if !logCols[col] {
-			if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE request_logs ADD COLUMN %s INTEGER NOT NULL DEFAULT 0`, col)); err != nil {
+			if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE request_logs ADD COLUMN %s INTEGER NOT NULL DEFAULT 0`, col)); err != nil {
 				return err
 			}
 		}
@@ -322,12 +323,12 @@ func (s *Store) ensureColumns() error {
 	return nil
 }
 
-func (s *Store) tableColumns(table string) (map[string]bool, error) {
-	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+func (s *Store) tableColumns(ctx context.Context, table string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string]bool{}
 	for rows.Next() {
 		var cid int
@@ -342,9 +343,9 @@ func (s *Store) tableColumns(table string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) seedDefaultEndpoint() error {
+func (s *Store) seedDefaultEndpoint(ctx context.Context) error {
 	ts := fmtTime(nowUTC())
-	_, err := s.db.Exec(`
+	_, err := s.db.ExecContext(ctx, `
 INSERT INTO endpoints (name, base_url, is_system, enabled, created_at, updated_at)
 VALUES (?, ?, 1, 1, ?, ?)
 ON CONFLICT(base_url) DO NOTHING`,
@@ -392,23 +393,18 @@ func NormalizeBaseURL(raw string) (string, error) {
 	return u, nil
 }
 
-// AllowPrivateEndpoints controls SSRF checks for custom endpoints (default false).
-//
-// Deprecated: process-wide fallback kept so existing callers compile. Prefer
-// OpenWithOptions or (*Store).SetAllowPrivateEndpoints.
-var AllowPrivateEndpoints bool
-
-// SetAllowPrivateEndpoints sets this store's SSRF policy, overriding the
-// deprecated package-level AllowPrivateEndpoints.
+// SetAllowPrivateEndpoints sets this store's SSRF policy: whether
+// private/loopback endpoint URLs and outbound dials are permitted.
 func (s *Store) SetAllowPrivateEndpoints(v bool) {
 	s.allowPrivate.Store(&v)
 }
 
+// allowPrivateEndpoints denies until explicitly configured (fail closed).
 func (s *Store) allowPrivateEndpoints() bool {
 	if p := s.allowPrivate.Load(); p != nil {
 		return *p
 	}
-	return AllowPrivateEndpoints
+	return false
 }
 
 /* ── Meta ── */
@@ -420,6 +416,29 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 INSERT INTO meta(key, value) VALUES(?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+// SetMetaMulti writes several meta keys in one transaction, so a caller
+// persisting a group of related settings cannot leave a partial write behind.
+func (s *Store) SetMetaMulti(ctx context.Context, kv map[string]string) error {
+	if len(kv) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for k, v := range kv {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetMeta(ctx context.Context, key string) (string, error) {

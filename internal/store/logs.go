@@ -98,7 +98,7 @@ FROM request_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []RequestLog
 	for rows.Next() {
 		l, err := scanRequestLog(rows)
@@ -144,7 +144,7 @@ FROM schedule_logs WHERE `+w+` ORDER BY id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []ScheduleLog
 	for rows.Next() {
 		l, err := scanScheduleLog(rows)

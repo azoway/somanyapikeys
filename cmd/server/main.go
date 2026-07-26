@@ -76,7 +76,7 @@ func main() {
 		log.Error("open db", "err", err)
 		os.Exit(1)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	// First-run: generate admin token + client access key when not provided.
 	// No insecure defaults: empty ADMIN_TOKEN / GATEWAY_TOKEN → strong random secrets.

@@ -117,7 +117,7 @@ func TestAccessKeyHashBackfill(t *testing.T) {
 	}
 
 	// Schema-ensure migration backfills the hash and closes the gap.
-	if err := st.EnsureAccessKeysSchema(); err != nil {
+	if err := st.EnsureAccessKeysSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var hash string

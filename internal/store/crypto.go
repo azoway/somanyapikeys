@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,47 +17,92 @@ import (
 	"sync"
 )
 
-const encPrefix = "enc:v1:"
+const (
+	// encPrefixV1 marks records whose AES key is a bare unsalted SHA-256 of the
+	// secret. Never written anymore, but decryption support is permanent: every
+	// database created before enc:v2 stores key material this way.
+	encPrefixV1 = "enc:v1:"
+	// encPrefixV2 marks records whose AES key is PBKDF2-HMAC-SHA256 over the
+	// secret and the persisted 16-byte salt. This is the only format written.
+	encPrefixV2 = "enc:v2:"
+)
 
 // KeyEncryptionSecretFile is the basename next to the DB for the auto-generated at-rest secret.
 // Kept outside SQLite so the secret never encrypts itself.
 const KeyEncryptionSecretFile = "key_encryption.secret"
 
+// KeyEncryptionSaltFile is the basename next to the DB for the enc:v2 KDF salt.
+// Like the secret it lives outside SQLite, and it is just as load-bearing:
+// enc:v2 records are unrecoverable if either the secret or the salt is lost.
+const KeyEncryptionSaltFile = "key_encryption.salt"
+
+// encSaltLen is the persisted PBKDF2 salt size. RFC 8018 requires >= 8 bytes;
+// 16 is the modern default and matches the AES block size.
+const encSaltLen = 16
+
+// encKDFIters is the PBKDF2-HMAC-SHA256 iteration count for enc:v2, following the
+// OWASP Password Storage recommendation for this PRF. KEY_ENCRYPTION_SECRET may be
+// a short operator-chosen passphrase, so the derivation has to carry the cost that
+// the passphrase does not. The price is paid once per process (at Open / secret
+// change), never per request: ~0.35s of startup CPU buys 600000x the work per guess
+// in an offline attack on a stolen database.
+//
+// The count is not recorded in the record, so changing it would orphan existing
+// enc:v2 rows: a different cost needs a new enc:v3 prefix.
+const encKDFIters = 600_000
+
 // KeyCrypt optionally encrypts API key material at rest.
 type KeyCrypt struct {
-	gcm cipher.AEAD
+	// v1 opens legacy enc:v1 records (unsalted SHA-256). Read-only.
+	v1 cipher.AEAD
+	// v2 seals and opens enc:v2 records. Nil when no salt could be established,
+	// in which case seal fails instead of downgrading new writes to v1.
+	v2 cipher.AEAD
 }
 
-// cryptoState is mutable at-rest encryption config. Stores opened via plain
-// Open share defaultCrypto (configured by the deprecated package-level
-// SetKeyEncryptionSecret); OpenWithOptions gives a store its own instance.
+// cryptoState is a store's at-rest encryption config. The zero value means
+// "encryption off"; OpenWithOptions and (*Store).SetKeyEncryptionSecret fill it in.
 type cryptoState struct {
 	mu    sync.RWMutex
 	crypt *KeyCrypt
 }
 
-var defaultCrypto = &cryptoState{}
-
-func (c *cryptoState) configure(secret string) error {
+// configure derives the AES keys from secret. An empty secret disables
+// encryption; an empty salt yields a read-only (v1-decrypt) state.
+func (c *cryptoState) configure(secret string, salt []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if strings.TrimSpace(secret) == "" {
 		c.crypt = nil
 		return nil
 	}
-	// Unsalted SHA-256 derivation is kept for compatibility: existing DBs must
-	// keep decrypting. Weak-passphrase warning happens in BootstrapKeyEncryption.
+	// Derivations use the raw (untrimmed) secret exactly as v1 always has;
+	// trimming here would silently change the key for existing databases.
 	sum := sha256.Sum256([]byte(secret))
-	block, err := aes.NewCipher(sum[:])
+	v1, err := newGCM(sum[:])
 	if err != nil {
 		return err
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
+	kc := &KeyCrypt{v1: v1}
+	if len(salt) > 0 {
+		dk, err := pbkdf2.Key(sha256.New, secret, salt, encKDFIters, 32)
+		if err != nil {
+			return err
+		}
+		if kc.v2, err = newGCM(dk); err != nil {
+			return err
+		}
 	}
-	c.crypt = &KeyCrypt{gcm: gcm}
+	c.crypt = kc
 	return nil
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
 }
 
 func (c *cryptoState) get() *KeyCrypt {
@@ -70,68 +116,91 @@ func (c *cryptoState) seal(plain string) (string, error) {
 	if kc == nil {
 		return plain, nil
 	}
-	nonce := make([]byte, kc.gcm.NonceSize())
+	if kc.v2 == nil {
+		// Loud failure by design: silently writing enc:v1 would keep new key
+		// material on the brute-forceable unsalted derivation.
+		return "", fmt.Errorf("cannot encrypt key material: %s is unavailable, so no enc:v2 key could be derived", KeyEncryptionSaltFile)
+	}
+	nonce := make([]byte, kc.v2.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	out := kc.gcm.Seal(nonce, nonce, []byte(plain), nil)
-	return encPrefix + base64.RawStdEncoding.EncodeToString(out), nil
+	out := kc.v2.Seal(nonce, nonce, []byte(plain), nil)
+	return encPrefixV2 + base64.RawStdEncoding.EncodeToString(out), nil
 }
 
 func (c *cryptoState) open(stored string) (string, error) {
-	if !strings.HasPrefix(stored, encPrefix) {
+	var prefix string
+	switch {
+	case strings.HasPrefix(stored, encPrefixV2):
+		prefix = encPrefixV2
+	case strings.HasPrefix(stored, encPrefixV1):
+		prefix = encPrefixV1
+	default:
 		return stored, nil
 	}
 	kc := c.get()
 	if kc == nil {
 		return "", fmt.Errorf("encrypted key present but KEY_ENCRYPTION_SECRET is not set")
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, encPrefix))
+	aead := kc.v1
+	if prefix == encPrefixV2 {
+		aead = kc.v2
+	}
+	if aead == nil {
+		return "", fmt.Errorf("%s record present but %s is unavailable", strings.TrimSuffix(prefix, ":"), KeyEncryptionSaltFile)
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, prefix))
 	if err != nil {
 		return "", fmt.Errorf("decode encrypted key: %w", err)
 	}
-	ns := kc.gcm.NonceSize()
+	ns := aead.NonceSize()
 	if len(raw) < ns {
 		return "", fmt.Errorf("encrypted key too short")
 	}
-	plain, err := kc.gcm.Open(nil, raw[:ns], raw[ns:], nil)
+	plain, err := aead.Open(nil, raw[:ns], raw[ns:], nil)
 	if err != nil {
 		return "", fmt.Errorf("decrypt key: %w", err)
 	}
 	return string(plain), nil
 }
 
-// cryptoRef returns this store's crypto state (process default when unset,
-// e.g. zero-value Stores in tests).
-func (s *Store) cryptoRef() *cryptoState {
-	if s.crypto != nil {
-		return s.crypto
-	}
-	return defaultCrypto
+// isSealed reports whether a stored value is an at-rest ciphertext (any version).
+func isSealed(stored string) bool {
+	return strings.HasPrefix(stored, encPrefixV1) || strings.HasPrefix(stored, encPrefixV2)
 }
 
-// SetKeyEncryptionSecret configures at-rest encryption for this store.
-// Empty secret disables encryption. Note: stores opened via plain Open share
-// the process-wide default state; use OpenWithOptions for isolation.
+// SetKeyEncryptionSecret configures at-rest encryption for this store, resolving
+// (and creating on first use) the enc:v2 salt beside this store's DB file.
+// Empty secret disables encryption.
 func (s *Store) SetKeyEncryptionSecret(secret string) error {
-	return s.cryptoRef().configure(secret)
+	if strings.TrimSpace(secret) == "" {
+		return s.crypto.configure("", nil)
+	}
+	salt, _, err := loadOrCreateKeyEncryptionSalt(s.dbPath, nil)
+	if err != nil {
+		return err
+	}
+	return s.crypto.configure(secret, salt)
 }
 
 // EncryptionEnabled reports whether at-rest encryption is active for this store.
 func (s *Store) EncryptionEnabled() bool {
-	return s.cryptoRef().get() != nil
+	return s.crypto.get() != nil
 }
 
-func (s *Store) sealKey(plain string) (string, error)  { return s.cryptoRef().seal(plain) }
-func (s *Store) openKey(stored string) (string, error) { return s.cryptoRef().open(stored) }
+func (s *Store) sealKey(plain string) (string, error)  { return s.crypto.seal(plain) }
+func (s *Store) openKey(stored string) (string, error) { return s.crypto.open(stored) }
 
 // EncryptionBootstrap is the result of resolving KEY_ENCRYPTION_SECRET.
 type EncryptionBootstrap struct {
-	Secret    string // active secret (never log this)
-	Generated bool   // true when newly generated this run
-	FromEnv   bool
-	FromFile  bool
-	FilePath  string // path to key_encryption.secret when used/written
+	Secret        string // active secret (never log this)
+	Generated     bool   // true when newly generated this run
+	FromEnv       bool
+	FromFile      bool
+	FilePath      string // path to key_encryption.secret when used/written
+	SaltPath      string // path to key_encryption.salt (enc:v2 KDF salt)
+	SaltGenerated bool   // true when the salt was newly generated this run
 }
 
 // GenerateKeyEncryptionSecret returns a high-entropy secret for AES-GCM at rest.
@@ -139,23 +208,80 @@ func GenerateKeyEncryptionSecret() (string, error) {
 	return randomToken("sk-enc-", 32)
 }
 
-// KeyEncryptionSecretPath returns the path of the on-disk secret file next to dbPath.
-func KeyEncryptionSecretPath(dbPath string) string {
+// dataDir is the directory holding the DB and its sidecar secret/salt files.
+func dataDir(dbPath string) string {
 	dir := filepath.Dir(dbPath)
 	if dir == "" || dir == "." {
 		dir = "./data"
 	}
-	return filepath.Join(dir, KeyEncryptionSecretFile)
+	return dir
 }
 
-// weakSecretLen is the minimum passphrase length before a warning: the AES key
-// is unsalted SHA-256 of the passphrase (kept for DB compatibility), so a short
-// secret makes at-rest encryption brute-forceable.
+// KeyEncryptionSecretPath returns the path of the on-disk secret file next to dbPath.
+func KeyEncryptionSecretPath(dbPath string) string {
+	return filepath.Join(dataDir(dbPath), KeyEncryptionSecretFile)
+}
+
+// KeyEncryptionSaltPath returns the path of the on-disk enc:v2 salt next to dbPath.
+func KeyEncryptionSaltPath(dbPath string) string {
+	return filepath.Join(dataDir(dbPath), KeyEncryptionSaltFile)
+}
+
+// loadOrCreateKeyEncryptionSalt returns the persisted enc:v2 KDF salt beside dbPath,
+// generating a random one (0600, owner-only dir) on first use.
+func loadOrCreateKeyEncryptionSalt(dbPath string, log *slog.Logger) (salt []byte, generated bool, err error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	path := KeyEncryptionSaltPath(dbPath)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, fmt.Errorf("create data dir for encryption salt: %w", err)
+	}
+	_ = os.Chmod(dir, 0o700)
+
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, fmt.Errorf("read encryption salt: %w", err)
+	}
+	if err == nil {
+		raw := strings.TrimSpace(string(b))
+		// allow KEY_ENCRYPTION_SALT=value style lines, like the secret file
+		if strings.HasPrefix(raw, "KEY_ENCRYPTION_SALT=") {
+			raw = strings.TrimSpace(strings.TrimPrefix(raw, "KEY_ENCRYPTION_SALT="))
+		}
+		if raw != "" {
+			decoded, derr := hex.DecodeString(raw)
+			// A truncated or corrupt salt must never be replaced silently:
+			// regenerating orphans every enc:v2 record in the database.
+			if derr != nil || len(decoded) != encSaltLen {
+				return nil, false, fmt.Errorf("%s is corrupt (want %d hex-encoded bytes); restore it from backup — enc:v2 key material cannot be decrypted without it", path, encSaltLen)
+			}
+			_ = os.Chmod(path, 0o600)
+			return decoded, false, nil
+		}
+	}
+
+	salt = make([]byte, encSaltLen)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return nil, false, err
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(salt)+"\n"), 0o600); err != nil {
+		return nil, false, fmt.Errorf("write encryption salt: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
+	log.Warn("bootstrap: generated at-rest encryption salt; back it up with the secret — losing either makes enc:v2 key material unrecoverable",
+		"path", path)
+	return salt, true, nil
+}
+
+// weakSecretLen is the minimum passphrase length before a warning: enc:v2 stretches
+// the passphrase with PBKDF2, but a very short one is still guessable offline, and
+// any pre-existing enc:v1 records remain on the unsalted SHA-256 derivation.
 const weakSecretLen = 24
 
 // WeakKeyEncryptionSecret reports whether a user-supplied secret is too short
-// for comfort given the unsalted SHA-256 derivation. Empty (= encryption off)
-// is not "weak".
+// for comfort. Empty (= encryption off) is not "weak".
 func WeakKeyEncryptionSecret(secret string) bool {
 	secret = strings.TrimSpace(secret)
 	return secret != "" && len(secret) < weakSecretLen
@@ -165,7 +291,7 @@ func warnIfWeakEncryptionSecret(log *slog.Logger, source, secret string) {
 	if !WeakKeyEncryptionSecret(secret) {
 		return
 	}
-	log.Warn("KEY_ENCRYPTION_SECRET is shorter than 24 characters; the AES key is unsalted SHA-256 of the passphrase, so at-rest encryption is brute-forceable — switch to a long random secret",
+	log.Warn("KEY_ENCRYPTION_SECRET is shorter than 24 characters; PBKDF2 stretching only slows an offline guess, and older enc:v1 records use unsalted SHA-256 — switch to a long random secret",
 		"source", source, "length", len(strings.TrimSpace(secret)))
 }
 
@@ -174,11 +300,28 @@ func warnIfWeakEncryptionSecret(log *slog.Logger, source, secret string) {
 //  2. Else data/key_encryption.secret if present → load it
 //  3. Else generate, write 0600 file, return Generated=true
 //
-// The secret file is plaintext (0600) beside the DB — not stored inside SQLite.
+// When a secret is active it also establishes the enc:v2 KDF salt, so a missing or
+// corrupt salt fails at startup instead of on the first write.
+//
+// Both sidecar files are plaintext (0600) beside the DB — not stored inside SQLite.
 func BootstrapKeyEncryption(dbPath, envSecret string, log *slog.Logger) (EncryptionBootstrap, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	out, err := bootstrapEncryptionSecret(dbPath, envSecret, log)
+	if err != nil || strings.TrimSpace(out.Secret) == "" {
+		return out, err
+	}
+	_, saltGen, err := loadOrCreateKeyEncryptionSalt(dbPath, log)
+	if err != nil {
+		return out, err
+	}
+	out.SaltPath = KeyEncryptionSaltPath(dbPath)
+	out.SaltGenerated = saltGen
+	return out, nil
+}
+
+func bootstrapEncryptionSecret(dbPath, envSecret string, log *slog.Logger) (EncryptionBootstrap, error) {
 	var out EncryptionBootstrap
 	envSecret = strings.TrimSpace(envSecret)
 	filePath := KeyEncryptionSecretPath(dbPath)
@@ -244,38 +387,6 @@ func BootstrapKeyEncryption(dbPath, envSecret string, log *slog.Logger) (Encrypt
 		"path", filePath,
 	)
 	return out, nil
-}
-
-// SetKeyEncryptionSecret configures at-rest encryption from a passphrase.
-// Empty secret disables encryption (plaintext storage).
-//
-// Deprecated: configures the process-wide default state shared by stores
-// opened via plain Open. Prefer OpenWithOptions or (*Store).SetKeyEncryptionSecret.
-func SetKeyEncryptionSecret(secret string) error {
-	return defaultCrypto.configure(secret)
-}
-
-// SealKey encrypts a raw API key for storage when encryption is enabled.
-//
-// Deprecated: uses the process-wide default crypto state; store-bound code
-// should rely on Store methods so per-store crypto (OpenWithOptions) applies.
-func SealKey(plain string) (string, error) {
-	return defaultCrypto.seal(plain)
-}
-
-// OpenKey decrypts a stored key value (or returns plaintext if unencrypted).
-//
-// Deprecated: uses the process-wide default crypto state; store-bound code
-// should rely on Store methods so per-store crypto (OpenWithOptions) applies.
-func OpenKey(stored string) (string, error) {
-	return defaultCrypto.open(stored)
-}
-
-// EncryptionEnabled reports whether at-rest encryption is active.
-//
-// Deprecated: reads the process-wide default state; prefer (*Store).EncryptionEnabled.
-func EncryptionEnabled() bool {
-	return defaultCrypto.get() != nil
 }
 
 // HashKey returns a stable SHA-256 hex digest of the plain API key (for uniqueness).

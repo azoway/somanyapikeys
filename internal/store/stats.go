@@ -20,9 +20,9 @@ const (
 
 // seedTokenTotals runs at migrate: one full request_logs scan the first time,
 // then a no-op flag check on every later Open.
-func (s *Store) seedTokenTotals() error {
+func (s *Store) seedTokenTotals(ctx context.Context) error {
 	var v string
-	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, metaTokenTotalsSeeded).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, metaTokenTotalsSeeded).Scan(&v)
 	if err == nil {
 		return nil
 	}
@@ -30,12 +30,12 @@ func (s *Store) seedTokenTotals() error {
 		return err
 	}
 	var p, c, t int64
-	if err := s.db.QueryRow(`
+	if err := s.db.QueryRowContext(ctx, `
 SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
 FROM request_logs`).Scan(&p, &c, &t); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`
+	_, err = s.db.ExecContext(ctx, `
 INSERT INTO meta(key, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		metaTokensPromptTotal, p,
@@ -105,12 +105,12 @@ WHERE enabled = 1 AND cooldown_until IS NOT NULL AND cooldown_until >= ?`, nowSt
 		var status string
 		var n int64
 		if err := rows.Scan(&status, &n); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		st.ByStatus[status] = n
 	}
-	rows.Close()
+	_ = rows.Close()
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(success_count),0), COALESCE(SUM(fail_count),0) FROM api_keys`).
 		Scan(&st.SuccessTotal, &st.FailTotal)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM endpoints`).Scan(&st.Endpoints)
@@ -151,7 +151,7 @@ LIMIT 8`, since7d); err == nil {
 			}
 			st.TopModels = append(st.TopModels, tm)
 		}
-		mrows.Close()
+		_ = mrows.Close()
 	}
 
 	var lastProbe sql.NullString

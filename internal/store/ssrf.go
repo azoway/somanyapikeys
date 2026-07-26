@@ -1,14 +1,20 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
+	"time"
 )
 
+// dnsValidateTimeout bounds the resolver lookup in ValidateEndpointURL so a
+// hanging DNS server cannot block endpoint creation indefinitely.
+const dnsValidateTimeout = 5 * time.Second
+
 // ValidateEndpointURL checks base URL shape and optional private-network block (SSRF).
-func ValidateEndpointURL(raw string, allowPrivate bool) (string, error) {
+func ValidateEndpointURL(ctx context.Context, raw string, allowPrivate bool) (string, error) {
 	base, err := NormalizeBaseURL(raw)
 	if err != nil {
 		return "", err
@@ -40,11 +46,14 @@ func ValidateEndpointURL(raw string, allowPrivate bool) (string, error) {
 			// an unresolvable name (or a decimal/hex IP literal like 2130706433
 			// that ParseIP rejects but dialers may interpret) must not slip past
 			// creation-time validation.
-			ips, err := net.LookupIP(host)
+			lookupCtx, cancel := context.WithTimeout(ctx, dnsValidateTimeout)
+			defer cancel()
+			addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
 			if err != nil {
 				return "", fmt.Errorf("cannot resolve host %q: %v (unresolvable endpoints are rejected; set ALLOW_PRIVATE_ENDPOINTS=true to override)", host, err)
 			}
-			for _, ip := range ips {
+			for _, addr := range addrs {
+				ip := addr.IP
 				if isPrivateOrSpecial(ip) {
 					return "", fmt.Errorf("host resolves to private address (%s): %s", ip, host)
 				}

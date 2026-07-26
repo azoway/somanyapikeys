@@ -43,10 +43,8 @@ func (s *Store) ImportKeys(ctx context.Context, opts ImportOpts) (*ImportResult,
 	if prio > 1000 {
 		prio = 1000
 	}
-	if prio == 0 && opts.Priority == 0 {
-		// allow 0; default if completely unset from caller using -1 sentinel? use 100 default when not specified
-	}
-	// Admin sets explicit priority; default 100 when zero from empty form is handled by admin layer
+	// Priority 0 is a legitimate value; the admin layer substitutes its own
+	// default (100) when the form field is empty, so nothing to do here.
 
 	res := &ImportResult{EndpointID: epID, Priority: prio}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -62,7 +60,7 @@ ON CONFLICT(key_value) DO NOTHING`)
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	seen := make(map[string]struct{})
 	ts := fmtTime(nowUTC())
@@ -181,7 +179,7 @@ ORDER BY k.priority DESC, k.id DESC LIMIT ? OFFSET ?`, w)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []APIKey
 	for rows.Next() {
@@ -226,7 +224,7 @@ func (s *Store) ExportKeys(ctx context.Context, onlyEnabled bool) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var keys []string
 	for rows.Next() {
 		var k string
@@ -483,7 +481,7 @@ LIMIT ?`
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []APIKey
 	for rows.Next() {
 		k, err := s.scanKey(rows)
@@ -525,7 +523,7 @@ ORDER BY
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []APIKey
 	cutoff := time.Time{}
 	if smart && validSkip > 0 {
@@ -567,7 +565,7 @@ WHERE k.id IN (%s)`, strings.Join(placeholders, ","))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []APIKey
 	for rows.Next() {
 		k, err := s.scanKey(rows)

@@ -25,7 +25,7 @@ VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 	for _, m := range models {
 		mid := strings.TrimSpace(m.ModelID)
 		if mid == "" {
@@ -64,7 +64,7 @@ LEFT JOIN endpoints e ON e.id = d.endpoint_id`
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []DiscoveredModel
 	for rows.Next() {
 		var m DiscoveredModel

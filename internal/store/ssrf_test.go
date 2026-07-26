@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -48,7 +49,7 @@ func TestValidateEndpointURLPrivateBlock(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateEndpointURL(tc.url, tc.allow)
+			_, err := ValidateEndpointURL(context.Background(), tc.url, tc.allow)
 			if tc.wantErr && err == nil {
 				t.Fatalf("%s: expected rejection, got nil", tc.url)
 			}
@@ -60,7 +61,7 @@ func TestValidateEndpointURLPrivateBlock(t *testing.T) {
 }
 
 func TestValidateEndpointURLDNSFailureMessage(t *testing.T) {
-	_, err := ValidateEndpointURL("http://bad..name/v1", false)
+	_, err := ValidateEndpointURL(context.Background(), "http://bad..name/v1", false)
 	if err == nil {
 		t.Fatal("expected fail-closed error")
 	}

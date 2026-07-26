@@ -20,6 +20,7 @@ type BootstrapResult struct {
 	AccessKeyPrefix    string `json:"access_key_prefix,omitempty"`
 	EncSecret          string `json:"enc_secret,omitempty"` // only when newly generated; never log
 	EncSecretFile      string `json:"enc_secret_file,omitempty"`
+	EncSaltFile        string `json:"enc_salt_file,omitempty"` // enc:v2 KDF salt; as fatal to lose as the secret
 	CredentialsFile    string `json:"credentials_file,omitempty"`
 	Message            string `json:"message,omitempty"`
 }
@@ -32,12 +33,13 @@ type BootstrapResult struct {
 //   - If no access_keys rows: create one (from envGateway if set, else generate random).
 //   - Writes data/credentials.txt when any secret is newly generated (admin / access / enc).
 //
-// Call BootstrapKeyEncryption + SetKeyEncryptionSecret before this so SealKey encrypts meta/keys.
+// Call BootstrapKeyEncryption and open the store with the resulting secret before
+// this, so meta/keys are sealed.
 // Pass enc from BootstrapKeyEncryption so credentials.txt can include KEY_ENCRYPTION_SECRET once.
 //
 // Insecure template values (change-me-*) must be rejected by config.Load before this runs.
 func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGateway string, enc EncryptionBootstrap, log *slog.Logger) (adminToken string, result BootstrapResult, err error) {
-	if err := st.EnsureAccessKeysSchema(); err != nil {
+	if err := st.EnsureAccessKeysSchema(ctx); err != nil {
 		return "", result, err
 	}
 	if log == nil {
@@ -54,6 +56,7 @@ func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGatewa
 	} else if enc.FilePath != "" {
 		result.EncSecretFile = enc.FilePath
 	}
+	result.EncSaltFile = enc.SaltPath
 
 	// ── Admin token ──
 	if envAdmin != "" {
@@ -79,7 +82,7 @@ func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGatewa
 			}
 			adminToken = plain
 			// If encryption is now on and meta was plaintext, re-seal.
-			if st.EncryptionEnabled() && !strings.HasPrefix(stored, encPrefix) {
+			if st.EncryptionEnabled() && !isSealed(stored) {
 				if sealed, e := st.sealKey(plain); e == nil {
 					_ = st.SetMeta(ctx, MetaAdminToken, sealed)
 				}
@@ -173,6 +176,9 @@ func writeCredentialsFile(dbPath, admin string, res BootstrapResult) (string, er
 				if res.EncSecretFile != "" {
 					extra.WriteString("# Also at " + res.EncSecretFile + " (0600)\n")
 				}
+				if res.EncSaltFile != "" {
+					extra.WriteString("# Back up " + res.EncSaltFile + " (0600) too: enc:v2 records need both files\n")
+				}
 				if err := os.WriteFile(path, append(prev, []byte(extra.String())...), 0o600); err != nil {
 					return "", err
 				}
@@ -202,6 +208,9 @@ func writeCredentialsFile(dbPath, admin string, res BootstrapResult) (string, er
 		} else {
 			b.WriteString("# Required to decrypt secrets stored in SQLite (AES-GCM)\n")
 		}
+	}
+	if res.EncSaltFile != "" {
+		b.WriteString("# Back up " + res.EncSaltFile + " (0600) with the secret: enc:v2 records need both\n")
 	}
 	b.WriteString("\n# Upstream provider keys (NVIDIA etc.) are managed separately in Admin → Key list / Import.\n")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {

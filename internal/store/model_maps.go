@@ -19,7 +19,7 @@ ORDER BY m.client_model ASC, m.endpoint_id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []ModelMap
 	for rows.Next() {
 		m, err := scanModelMap(rows)
@@ -267,7 +267,7 @@ SELECT client_model FROM model_maps WHERE enabled = 1 ORDER BY id ASC`)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		id = strings.TrimSpace(id)
@@ -279,7 +279,7 @@ SELECT client_model FROM model_maps WHERE enabled = 1 ORDER BY id ASC`)
 			seen[id] = GatewayModel{ID: id, Object: "model", OwnedBy: "gateway", Source: "map"}
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ ORDER BY dm.model_id ASC`)
 	for rows.Next() {
 		var id, owned string
 		if err := rows.Scan(&id, &owned); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		id = strings.TrimSpace(id)
@@ -311,7 +311,7 @@ ORDER BY dm.model_id ASC`)
 			seen[id] = GatewayModel{ID: id, Object: "model", OwnedBy: owned, Source: "discovered"}
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}

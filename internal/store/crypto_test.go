@@ -20,15 +20,15 @@ func TestBootstrapKeyEncryption(t *testing.T) {
 	if !b1.Generated || b1.Secret == "" || !strings.HasPrefix(b1.Secret, "sk-enc-") {
 		t.Fatalf("gen: %+v", b1)
 	}
-	if err := SetKeyEncryptionSecret(b1.Secret); err != nil {
+	if !b1.SaltGenerated || b1.SaltPath != KeyEncryptionSaltPath(dbPath) {
+		t.Fatalf("salt: %+v", b1)
+	}
+	salt1, err := os.ReadFile(b1.SaltPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer SetKeyEncryptionSecret("")
-	if !EncryptionEnabled() {
-		t.Fatal("expected encryption on")
-	}
 
-	// 2) reload from file, no re-gen
+	// 2) reload from file, no re-gen (neither secret nor salt)
 	b2, err := BootstrapKeyEncryption(dbPath, "", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -36,12 +36,24 @@ func TestBootstrapKeyEncryption(t *testing.T) {
 	if b2.Generated || b2.Secret != b1.Secret || !b2.FromFile {
 		t.Fatalf("reload: %+v", b2)
 	}
-	fi, err := os.Stat(b1.FilePath)
+	if b2.SaltGenerated {
+		t.Fatal("salt must not be regenerated: existing enc:v2 records depend on it")
+	}
+	salt2, err := os.ReadFile(b2.SaltPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("secret file mode %04o", fi.Mode().Perm())
+	if string(salt1) != string(salt2) {
+		t.Fatalf("salt changed across bootstrap: %q -> %q", salt1, salt2)
+	}
+	for _, p := range []string{b1.FilePath, b1.SaltPath} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode %04o", p, fi.Mode().Perm())
+		}
 	}
 
 	// 3) env wins
@@ -54,47 +66,18 @@ func TestBootstrapKeyEncryption(t *testing.T) {
 	}
 }
 
-func TestSealOpenKey(t *testing.T) {
-	if err := SetKeyEncryptionSecret("test-secret-please-change"); err != nil {
-		t.Fatal(err)
-	}
-	defer SetKeyEncryptionSecret("")
-
-	plain := "nvapi-abcdefghijklmnopqrstuvwxyz012345"
-	enc, err := SealKey(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if enc == plain || !hasEncPrefix(enc) {
-		t.Fatalf("expected encrypted prefix, got %q", enc[:min(20, len(enc))])
-	}
-	got, err := OpenKey(enc)
-	if err != nil || got != plain {
-		t.Fatalf("open got=%q err=%v", got, err)
-	}
-	// plaintext passthrough when no prefix
-	got, err = OpenKey(plain)
-	if err != nil || got != plain {
-		t.Fatalf("plain open %q %v", got, err)
-	}
-}
-
-func hasEncPrefix(s string) bool {
-	return len(s) > 7 && s[:7] == "enc:v1:"
-}
-
 func TestImportEncryptedKeys(t *testing.T) {
-	if err := SetKeyEncryptionSecret("import-secret"); err != nil {
-		t.Fatal(err)
-	}
-	defer SetKeyEncryptionSecret("")
-
 	dir := t.TempDir()
-	st, err := Open(filepath.Join(dir, "t.db"))
+	st, err := OpenWithOptions(filepath.Join(dir, "t.db"), OpenOptions{
+		KeyEncryptionSecret: "import-secret-long-enough-value",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if !st.EncryptionEnabled() {
+		t.Fatal("expected encryption on")
+	}
 	ctx := context.Background()
 
 	k1 := "nvapi-testkey-aaaaaaaaaaaaaaaaaaaa"
@@ -114,7 +97,7 @@ func TestImportEncryptedKeys(t *testing.T) {
 		t.Fatalf("export len=%d", len(exported))
 	}
 	for _, e := range exported {
-		if hasEncPrefix(e) {
+		if isSealed(e) {
 			t.Fatalf("export should be plaintext, got encrypted")
 		}
 	}
@@ -127,7 +110,7 @@ func TestImportEncryptedKeys(t *testing.T) {
 		t.Fatalf("cands=%d", len(cands))
 	}
 	for _, c := range cands {
-		if hasEncPrefix(c.Key) || len(c.Key) < 10 {
+		if isSealed(c.Key) || len(c.Key) < 10 {
 			t.Fatalf("candidate key not decrypted: %q", c.Key)
 		}
 	}

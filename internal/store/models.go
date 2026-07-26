@@ -12,7 +12,7 @@ const (
 	StatusError       = "error"
 )
 
-// Default NVIDIA endpoint base (OpenAI-compatible).
+// DefaultNVIDIABase is the preset NVIDIA endpoint base (OpenAI-compatible).
 const DefaultNVIDIABase = "https://integrate.api.nvidia.com/v1"
 
 type Endpoint struct {
@@ -145,20 +145,20 @@ type RequestLog struct {
 
 // ScheduleLog is one key-selection / upstream attempt within a request.
 type ScheduleLog struct {
-	ID           int64     `json:"id"`
-	RequestID    string    `json:"request_id"`
-	Attempt      int       `json:"attempt"`
-	KeyID        int64     `json:"key_id"`
-	KeyPrefix    string    `json:"key_prefix"`
-	EndpointID   int64     `json:"endpoint_id"`
-	EndpointURL  string    `json:"endpoint_url"`
-	Priority     int       `json:"priority"`
-	Action       string    `json:"action"` // selected, success, fail_switch, fail_final
-	StatusCode   int       `json:"status_code,omitempty"`
-	Classify     string    `json:"classify,omitempty"`
-	Message      string    `json:"message,omitempty"`
-	LatencyMs    int64     `json:"latency_ms,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
+	RequestID   string    `json:"request_id"`
+	Attempt     int       `json:"attempt"`
+	KeyID       int64     `json:"key_id"`
+	KeyPrefix   string    `json:"key_prefix"`
+	EndpointID  int64     `json:"endpoint_id"`
+	EndpointURL string    `json:"endpoint_url"`
+	Priority    int       `json:"priority"`
+	Action      string    `json:"action"` // selected, success, fail_switch, fail_final
+	StatusCode  int       `json:"status_code,omitempty"`
+	Classify    string    `json:"classify,omitempty"`
+	Message     string    `json:"message,omitempty"`
+	LatencyMs   int64     `json:"latency_ms,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type LogFilter struct {
@@ -171,14 +171,14 @@ type LogFilter struct {
 
 // DiscoveredModel is one model id reported by an upstream GET /models.
 type DiscoveredModel struct {
-	ID            int64     `json:"id"`
-	EndpointID    int64     `json:"endpoint_id"`
-	EndpointName  string    `json:"endpoint_name,omitempty"`
-	EndpointURL   string    `json:"endpoint_url,omitempty"`
-	ModelID       string    `json:"model_id"`
-	OwnedBy       string    `json:"owned_by,omitempty"`
-	Object        string    `json:"object,omitempty"`
-	DiscoveredAt  time.Time `json:"discovered_at"`
+	ID           int64     `json:"id"`
+	EndpointID   int64     `json:"endpoint_id"`
+	EndpointName string    `json:"endpoint_name,omitempty"`
+	EndpointURL  string    `json:"endpoint_url,omitempty"`
+	ModelID      string    `json:"model_id"`
+	OwnedBy      string    `json:"owned_by,omitempty"`
+	Object       string    `json:"object,omitempty"`
+	DiscoveredAt time.Time `json:"discovered_at"`
 }
 
 // ModelMap rewrites client-facing model names to upstream model ids.
