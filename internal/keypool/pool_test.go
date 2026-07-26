@@ -3,7 +3,7 @@ package keypool
 import (
 	"testing"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 func TestClassify(t *testing.T) {

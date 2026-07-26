@@ -1,4 +1,4 @@
-module github.com/azaslaq/somanyapikeys
+module github.com/azoway/somanyapikeys
 
 go 1.25.0
 

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/config"
+	"github.com/azoway/somanyapikeys/internal/config"
 )
 
 func TestParseProbeInterval(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 type Config struct {

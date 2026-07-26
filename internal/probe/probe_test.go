@@ -3,7 +3,7 @@ package probe
 import (
 	"testing"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 func TestInterpretProbeResponse(t *testing.T) {

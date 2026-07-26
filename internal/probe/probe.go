@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 // DefaultProbeModel is used when PROBE_MODEL is unset.

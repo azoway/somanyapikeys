@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 // Discoverer fetches OpenAI-compatible GET /models for endpoints and caches results.

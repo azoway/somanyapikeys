@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/azaslaq/somanyapikeys/internal/keypool"
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/keypool"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 func TestEndpointModelLimiterQueues(t *testing.T) {
