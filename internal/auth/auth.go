@@ -6,7 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/azaslaq/somanyapikeys/internal/store"
+	"github.com/azoway/somanyapikeys/internal/ratelimit"
+	"github.com/azoway/somanyapikeys/internal/store"
 )
 
 // contextKey is unexported to avoid collisions.
@@ -120,6 +121,13 @@ type AdminTokenFunc func() string
 // RequireAdmin accepts Authorization Bearer or X-Admin-Token header.
 // token may be a static string or AdminTokenFunc for runtime rotation.
 func RequireAdmin(token any, next http.Handler) http.Handler {
+	return RequireAdminWithBrake(token, nil, next)
+}
+
+// RequireAdminWithBrake is RequireAdmin plus a per-IP failed-attempt brake:
+// blocked callers get 429 before the token compare, failed attempts are
+// recorded, and a successful auth resets the caller's counter.
+func RequireAdminWithBrake(token any, brake *ratelimit.FailLimiter, next http.Handler) http.Handler {
 	get := func() string {
 		switch t := token.(type) {
 		case string:
@@ -136,16 +144,25 @@ func RequireAdmin(token any, next http.Handler) http.Handler {
 		return ""
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := ratelimit.ClientIP(r)
+		if brake.Blocked(ip) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error": "too_many_failed_attempts",
+			})
+			return
+		}
 		tok := BearerToken(r)
 		if tok == "" {
 			tok = r.Header.Get("X-Admin-Token")
 		}
 		if !Equal(tok, get()) {
+			brake.RecordFailure(ip)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": "unauthorized",
 			})
 			return
 		}
+		brake.Reset(ip)
 		next.ServeHTTP(w, r)
 	})
 }

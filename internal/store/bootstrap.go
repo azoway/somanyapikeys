@@ -58,23 +58,29 @@ func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGatewa
 	// ── Admin token ──
 	if envAdmin != "" {
 		adminToken = envAdmin
-		if v, _ := st.GetMeta(ctx, MetaAdminToken); v == "" {
-			sealed, e := SealKey(envAdmin)
-			if e == nil {
+		stored, _ := st.GetMeta(ctx, MetaAdminToken)
+		if stored == "" {
+			if sealed, e := st.sealKey(envAdmin); e == nil {
 				_ = st.SetMeta(ctx, MetaAdminToken, sealed)
 			}
+		} else if plain, e := st.openKey(stored); e == nil && plain != "" && plain != envAdmin {
+			// env-wins is the documented recovery path, but overriding a rotated
+			// token must be loud: the stored rotation stays inert while env is set.
+			log.Warn("ADMIN_TOKEN env overrides a previously rotated admin token; unset ADMIN_TOKEN to keep dashboard rotations",
+				"env_prefix", KeyPrefix(envAdmin),
+				"stored_prefix", KeyPrefix(plain))
 		}
 	} else {
 		stored, _ := st.GetMeta(ctx, MetaAdminToken)
 		if stored != "" {
-			plain, e := OpenKey(stored)
+			plain, e := st.openKey(stored)
 			if e != nil {
 				return "", result, fmt.Errorf("decrypt stored admin token: %w", e)
 			}
 			adminToken = plain
 			// If encryption is now on and meta was plaintext, re-seal.
-			if EncryptionEnabled() && !strings.HasPrefix(stored, encPrefix) {
-				if sealed, e := SealKey(plain); e == nil {
+			if st.EncryptionEnabled() && !strings.HasPrefix(stored, encPrefix) {
+				if sealed, e := st.sealKey(plain); e == nil {
 					_ = st.SetMeta(ctx, MetaAdminToken, sealed)
 				}
 			}
@@ -83,7 +89,7 @@ func BootstrapTokens(ctx context.Context, st *Store, dbPath, envAdmin, envGatewa
 			if e != nil {
 				return "", result, e
 			}
-			sealed, e := SealKey(tok)
+			sealed, e := st.sealKey(tok)
 			if e != nil {
 				return "", result, e
 			}
@@ -212,7 +218,7 @@ func AdminTokenFromStore(ctx context.Context, st *Store) (string, error) {
 	if err != nil || stored == "" {
 		return "", err
 	}
-	return OpenKey(stored)
+	return st.openKey(stored)
 }
 
 // SetAdminTokenPlain seals and stores a new admin token in meta.
@@ -221,7 +227,7 @@ func (s *Store) SetAdminTokenPlain(ctx context.Context, plain string) error {
 	if len(plain) < 16 {
 		return fmt.Errorf("admin token too short")
 	}
-	sealed, err := SealKey(plain)
+	sealed, err := s.sealKey(plain)
 	if err != nil {
 		return err
 	}

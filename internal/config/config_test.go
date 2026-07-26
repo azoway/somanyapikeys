@@ -63,3 +63,31 @@ func TestTokensMustDiffer(t *testing.T) {
 		t.Fatal("expected different tokens error")
 	}
 }
+
+func TestAdminTokenStrengthFloor(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "admin")
+	if _, err := Load(); err == nil {
+		t.Fatal("short ADMIN_TOKEN must be rejected")
+	}
+	t.Setenv("ADMIN_TOKEN", strings.Repeat("a", MinAdminTokenLen))
+	if _, err := Load(); err != nil {
+		t.Fatalf("token at floor should pass: %v", err)
+	}
+}
+
+func TestTrustedProxiesAndTimeoutDefaults(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.TrustedProxies) != 2 {
+		t.Fatalf("default trusted proxies = %v", cfg.TrustedProxies)
+	}
+	if cfg.UpstreamNonStreamTimeout <= 0 || cfg.UpstreamStreamIdleTimeout <= 0 {
+		t.Fatalf("upstream timeouts must default non-zero: %v / %v",
+			cfg.UpstreamNonStreamTimeout, cfg.UpstreamStreamIdleTimeout)
+	}
+	if cfg.AdminMaxFailPerMin <= 0 {
+		t.Fatalf("admin brake default = %d", cfg.AdminMaxFailPerMin)
+	}
+}

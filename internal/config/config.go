@@ -15,6 +15,10 @@ const (
 	InsecureAdminToken   = "change-me-admin"
 )
 
+// MinAdminTokenLen is the minimum accepted ADMIN_TOKEN length, matching the
+// floor enforced by the dashboard rotate path.
+const MinAdminTokenLen = 16
+
 type Config struct {
 	Listen       string
 	Upstream     string
@@ -39,6 +43,13 @@ type Config struct {
 	// Soft queue: wait up to EndpointModelInflightWait then 503 + Retry-After.
 	EndpointModelMaxInflight  int
 	EndpointModelInflightWait time.Duration
+	// UpstreamResponseHeaderTimeout bounds how long we wait for upstream response headers.
+	UpstreamResponseHeaderTimeout time.Duration
+	// UpstreamNonStreamTimeout bounds a whole non-streaming attempt (headers + body).
+	UpstreamNonStreamTimeout time.Duration
+	// UpstreamStreamIdleTimeout aborts a stream that delivers no bytes for this long;
+	// without it a half-open upstream pins an inflight slot forever.
+	UpstreamStreamIdleTimeout time.Duration
 
 	ProbeEnabled           bool
 	ProbeInterval          time.Duration
@@ -67,6 +78,11 @@ type Config struct {
 	StreamIncludeUsage bool
 	// ProbeSmart skips recently-valid keys and rechecks problem keys sooner on scheduled runs.
 	ProbeSmart bool
+	// TrustedProxies: CIDRs/IPs whose X-Forwarded-For is honored (default loopback).
+	TrustedProxies []string
+	// AdminMaxFailPerMin / AdminFailBlock: per-IP brake on wrong admin tokens (0=off).
+	AdminMaxFailPerMin int
+	AdminFailBlock     time.Duration
 
 	// EnvAdminSet / EnvGatewaySet: true when variable was explicitly present (non-empty) in environment.
 	EnvAdminSet   bool
@@ -102,6 +118,10 @@ func Load() (*Config, error) {
 		CapacityRetryBase:         envDuration("CAPACITY_RETRY_BASE", time.Second),
 		EndpointModelMaxInflight:  envInt("ENDPOINT_MODEL_MAX_INFLIGHT", 32),
 		EndpointModelInflightWait: envDuration("ENDPOINT_MODEL_INFLIGHT_WAIT", 45*time.Second),
+
+		UpstreamResponseHeaderTimeout: envDuration("UPSTREAM_RESPONSE_HEADER_TIMEOUT", 120*time.Second),
+		UpstreamNonStreamTimeout:      envDuration("UPSTREAM_NON_STREAM_TIMEOUT", 300*time.Second),
+		UpstreamStreamIdleTimeout:     envDuration("UPSTREAM_STREAM_IDLE_TIMEOUT", 120*time.Second),
 		ProbeEnabled:              envBool("PROBE_ENABLED", false),
 		ProbeInterval:             envDuration("PROBE_INTERVAL", 30*time.Minute),
 		ProbeConcurrency:          envInt("PROBE_CONCURRENCY", 10),
@@ -123,10 +143,34 @@ func Load() (*Config, error) {
 		AsyncLogs:          envBool("ASYNC_LOGS", true),
 		StreamIncludeUsage: envBool("STREAM_INCLUDE_USAGE", true),
 		ProbeSmart:         envBool("PROBE_SMART", true),
+		TrustedProxies:     envCSV("TRUSTED_PROXIES", "127.0.0.0/8,::1/128"),
+		AdminMaxFailPerMin: envInt("ADMIN_MAX_FAIL_PER_MIN", 10),
+		AdminFailBlock:     envDuration("ADMIN_FAIL_BLOCK", 5*time.Minute),
 	}
 
 	if cfg.GatewayToken != "" && cfg.AdminToken != "" && cfg.GatewayToken == cfg.AdminToken {
 		return nil, fmt.Errorf("GATEWAY_TOKEN and ADMIN_TOKEN must be different")
+	}
+	// The admin token guards key export and endpoint creation; a guessable one
+	// is equivalent to handing over the whole pool. Matches the >=16 floor the
+	// dashboard rotate path already enforces.
+	if cfg.AdminToken != "" && len([]rune(strings.TrimSpace(cfg.AdminToken))) < MinAdminTokenLen {
+		return nil, fmt.Errorf("ADMIN_TOKEN must be at least %d characters; leave it unset for first-run auto-generation", MinAdminTokenLen)
+	}
+	if cfg.AdminMaxFailPerMin < 0 {
+		cfg.AdminMaxFailPerMin = 0
+	}
+	if cfg.AdminFailBlock <= 0 {
+		cfg.AdminFailBlock = time.Minute
+	}
+	if cfg.UpstreamResponseHeaderTimeout < 0 {
+		cfg.UpstreamResponseHeaderTimeout = 0
+	}
+	if cfg.UpstreamNonStreamTimeout < 0 {
+		cfg.UpstreamNonStreamTimeout = 0
+	}
+	if cfg.UpstreamStreamIdleTimeout < 0 {
+		cfg.UpstreamStreamIdleTimeout = 0
 	}
 	if cfg.RetryMaxKeySwitches < 1 {
 		cfg.RetryMaxKeySwitches = 1
