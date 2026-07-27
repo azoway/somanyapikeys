@@ -306,7 +306,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Responses under a non-empty allowlist. Create (POST /v1/responses) still
 	// requires a model when the allowlist is set.
 	if akAuth != nil && !akAuth.ModelAllowed(clientModel) {
-		if !(clientModel == "" && isResponsesResourceOp(path)) {
+		// Empty model on Responses resource ops (GET/DELETE/cancel) is expected;
+		// fail-closed empty-model would break first-class Responses under allowlists.
+		if clientModel != "" || !isResponsesResourceOp(path) {
 			msg := fmt.Sprintf("model %q is not allowed for this access key", clientModel)
 			writeErr(w, http.StatusForbidden, "model_not_allowed", msg)
 			reqLog.StatusCode = http.StatusForbidden
