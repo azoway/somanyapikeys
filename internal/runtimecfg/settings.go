@@ -325,6 +325,124 @@ func (m *Manager) Apply(ctx context.Context, p Patch) error {
 	return nil
 }
 
+// ExportableKeys are the settings included in a config backup: everything this
+// package persists except last-run bookkeeping (runtime state, not config).
+func ExportableKeys() []string {
+	return []string{
+		KeyProbeEnabled, KeyProbeAutoDisable, KeyProbeInterval, KeyProbeSmart,
+		KeyLogCleanupEnabled, KeyLogCleanupInterval, KeyLogKeepRequest, KeyLogKeepSchedule,
+		KeyWebhookEnabled, KeyWebhookURL, KeyWebhookFormat,
+	}
+}
+
+// ExportSettings returns the persisted runtime settings (stored-format strings)
+// for a config backup. Keys the operator never changed are absent.
+func (m *Manager) ExportSettings(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	for _, k := range ExportableKeys() {
+		v, err := m.Store.GetMeta(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+// ImportSettings applies a backup's settings snapshot one key at a time
+// through the same Apply validation, so a single bad value is rejected (and
+// reported) without failing the rest. Unknown keys are rejected by name.
+// Returned maps: applied key → stored value, rejected key → reason.
+func (m *Manager) ImportSettings(ctx context.Context, settings map[string]string) (applied map[string]string, rejected map[string]string) {
+	applied = map[string]string{}
+	rejected = map[string]string{}
+	// Iterate the known-key list (stable order) rather than the input map.
+	known := map[string]bool{}
+	for _, k := range ExportableKeys() {
+		known[k] = true
+	}
+	for k := range settings {
+		if !known[k] {
+			rejected[k] = "unknown setting"
+		}
+	}
+	for _, k := range ExportableKeys() {
+		v, ok := settings[k]
+		if !ok {
+			continue
+		}
+		p, err := patchForKey(k, v)
+		if err != nil {
+			rejected[k] = err.Error()
+			continue
+		}
+		if err := m.Apply(ctx, p); err != nil {
+			rejected[k] = err.Error()
+			continue
+		}
+		applied[k] = v
+	}
+	return applied, rejected
+}
+
+// patchForKey builds a single-field Patch from a stored-format value.
+func patchForKey(key, value string) (Patch, error) {
+	boolVal := func() (*bool, error) {
+		switch value {
+		case "true", "1":
+			v := true
+			return &v, nil
+		case "false", "0":
+			v := false
+			return &v, nil
+		default:
+			return nil, fmt.Errorf("must be true or false")
+		}
+	}
+	intVal := func() (*int, error) {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, fmt.Errorf("must be an integer")
+		}
+		return &n, nil
+	}
+	switch key {
+	case KeyProbeEnabled:
+		v, err := boolVal()
+		return Patch{ProbeEnabled: v}, err
+	case KeyProbeAutoDisable:
+		v, err := boolVal()
+		return Patch{ProbeAutoDisable: v}, err
+	case KeyProbeSmart:
+		v, err := boolVal()
+		return Patch{ProbeSmart: v}, err
+	case KeyProbeInterval:
+		return Patch{ProbeInterval: &value}, nil
+	case KeyLogCleanupEnabled:
+		v, err := boolVal()
+		return Patch{LogCleanupEnabled: v}, err
+	case KeyLogCleanupInterval:
+		return Patch{LogCleanupInterval: &value}, nil
+	case KeyLogKeepRequest:
+		v, err := intVal()
+		return Patch{LogKeepRequest: v}, err
+	case KeyLogKeepSchedule:
+		v, err := intVal()
+		return Patch{LogKeepSchedule: v}, err
+	case KeyWebhookEnabled:
+		v, err := boolVal()
+		return Patch{WebhookEnabled: v}, err
+	case KeyWebhookURL:
+		return Patch{WebhookURL: &value}, nil
+	case KeyWebhookFormat:
+		return Patch{WebhookFormat: &value}, nil
+	default:
+		return Patch{}, fmt.Errorf("unknown setting")
+	}
+}
+
 func (m *Manager) boolMeta(ctx context.Context, key string) (bool, bool) {
 	v, _ := m.Store.GetMeta(ctx, key)
 	switch v {

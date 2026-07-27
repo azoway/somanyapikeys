@@ -62,6 +62,11 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/api/logs/cleanup", a.runLogCleanup)
 	mux.HandleFunc("GET /admin/api/config", a.publicConfig)
 
+	// One-click backup / restore (config bundle + online SQLite snapshot)
+	mux.HandleFunc("GET /admin/api/backup/export", a.exportBackup)
+	mux.HandleFunc("POST /admin/api/backup/db", a.backupDB)
+	mux.HandleFunc("POST /admin/api/backup/import", a.importBackup)
+
 	// Client access keys (call /v1) — not upstream pool keys
 	mux.HandleFunc("GET /admin/api/access-keys", a.listAccessKeys)
 	mux.HandleFunc("GET /admin/api/access-keys/{id}", a.getAccessKey)
