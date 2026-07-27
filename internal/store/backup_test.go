@@ -357,3 +357,50 @@ func TestVacuumIntoSnapshot(t *testing.T) {
 		t.Fatal("empty destination accepted")
 	}
 }
+
+func TestImportBackupZeroExpiresAtClears(t *testing.T) {
+	st, ctx := newBackupFixture(t)
+	zero := time.Time{}
+	pkg := &BackupExport{
+		Manifest: BackupManifest{Version: BackupVersion},
+		AccessKeys: []BackupAccessKey{{
+			Key:       "sk-gw-zeroexpiry-00000000",
+			Label:     "z",
+			Enabled:   true,
+			ExpiresAt: &zero,
+		}},
+	}
+	res, err := st.ImportBackup(ctx, pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AccessKeys.Created != 1 {
+		t.Fatalf("access_keys = %+v", res.AccessKeys)
+	}
+	auth, err := st.AuthenticateAccessKey(ctx, "sk-gw-zeroexpiry-00000000")
+	if err != nil || auth == nil {
+		t.Fatalf("zero expires_at must not permanently expire the key: auth=%v err=%v", auth, err)
+	}
+}
+
+func TestImportBackupEndpointURLNormalize(t *testing.T) {
+	st, ctx := newBackupFixture(t)
+	// Endpoint without trailing slash already exists from fixture (8.8.8.8/v1).
+	// Key that references the same base with a trailing slash must still attach.
+	pkg := &BackupExport{
+		Manifest: BackupManifest{Version: BackupVersion},
+		APIKeys: []BackupAPIKey{{
+			Key:             "sk-pool-normalize-zzzz",
+			EndpointBaseURL: "https://8.8.8.8/v1/",
+			Priority:        50,
+			Enabled:         true,
+		}},
+	}
+	res, err := st.ImportBackup(ctx, pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.APIKeys.Created != 1 {
+		t.Fatalf("api_keys = %+v errors=%v", res.APIKeys, res.Errors)
+	}
+}

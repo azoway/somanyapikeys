@@ -75,15 +75,15 @@ func RequireBearer(expected string, next http.Handler) http.Handler {
 
 // RequireBearerMulti accepts either a legacy single expected token, or any enabled access key via validator.
 // If v implements AccessKeyAuthenticator, successful auth is attached to the request context.
+//
+// Access-key auth is tried first so a GATEWAY_TOKEN that was also seeded as an
+// access_keys row still carries expiry / quota / allowlist / log attribution.
+// Pure legacy (token only in env, no DB row) remains a tenancy-blind fallback.
 func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := BearerToken(r)
 		if tok == "" {
 			unauthorized(w)
-			return
-		}
-		if legacy != "" && Equal(tok, legacy) {
-			next.ServeHTTP(w, r)
 			return
 		}
 		if v != nil {
@@ -100,6 +100,10 @@ func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) 
 					return
 				}
 			}
+		}
+		if legacy != "" && Equal(tok, legacy) {
+			next.ServeHTTP(w, r)
+			return
 		}
 		unauthorized(w)
 	})

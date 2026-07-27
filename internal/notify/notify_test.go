@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -232,6 +233,100 @@ func TestNotifySendsAndDedupes(t *testing.T) {
 	n.mu.Unlock()
 	n.Notify(testEvent())
 	waitCount(t, c, 3)
+}
+
+func TestNotifyInflightCapDrops(t *testing.T) {
+	// Slow transport holds posts open so the inflight counter stays high.
+	var started, finished sync.WaitGroup
+	block := make(chan struct{})
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		started.Done()
+		<-block
+		finished.Done()
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     http.Header{},
+			Request:    r,
+		}, nil
+	})}
+	n := New(client, discardLog())
+	n.SetURL("https://hooks.example.com/x")
+	n.SetFormat(FormatGeneric)
+	n.SetEnabled(true)
+	n.Cooldown = time.Nanosecond // no dedupe between distinct keys
+
+	started.Add(maxInflightPosts)
+	finished.Add(maxInflightPosts)
+	for i := 0; i < maxInflightPosts; i++ {
+		ev := testEvent()
+		ev.DedupeKey = fmt.Sprintf("hold:%d", i)
+		n.Notify(ev)
+	}
+	// Wait until all cap slots are in flight.
+	done := make(chan struct{})
+	go func() {
+		started.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("inflight posts did not start")
+	}
+
+	// One more distinct event must be dropped (cap full).
+	extra := testEvent()
+	extra.DedupeKey = "overflow"
+	n.Notify(extra)
+	time.Sleep(30 * time.Millisecond)
+	n.mu.Lock()
+	inflight := n.inflight
+	n.mu.Unlock()
+	if inflight != maxInflightPosts {
+		t.Fatalf("inflight=%d want %d", inflight, maxInflightPosts)
+	}
+
+	close(block)
+	finished.Wait()
+}
+
+func TestNotifyDedupeMapEvictsOldest(t *testing.T) {
+	c := &capture{}
+	n := newTestNotifier(c)
+	n.Cooldown = time.Hour
+	base := time.Date(2026, 7, 27, 12, 0, 0, 0, time.UTC)
+	n.now = func() time.Time { return base }
+
+	// Pre-fill the dedupe map to the hard cap (bypass Notify so the inflight
+	// post cap does not interfere with cardinality testing).
+	n.mu.Lock()
+	for i := 0; i < maxDedupeEntries; i++ {
+		n.last[fmt.Sprintf("%s:k:%d", EventKeyDisabled, i)] = base.Add(time.Duration(i) * time.Millisecond)
+	}
+	if len(n.last) != maxDedupeEntries {
+		n.mu.Unlock()
+		t.Fatalf("prefill size=%d", len(n.last))
+	}
+	n.mu.Unlock()
+
+	// One more distinct event must accept and keep the map at the cap.
+	ev := testEvent()
+	ev.DedupeKey = "k:new"
+	n.Notify(ev)
+	waitCount(t, c, 1)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.last) > maxDedupeEntries {
+		t.Fatalf("map grew to %d, cap is %d", len(n.last), maxDedupeEntries)
+	}
+	if _, ok := n.last[EventKeyDisabled+":k:new"]; !ok {
+		t.Fatal("new key missing after eviction")
+	}
+	// Oldest prefill entry (k:0) should have been the eviction victim.
+	if _, ok := n.last[EventKeyDisabled+":k:0"]; ok {
+		t.Fatal("oldest key k:0 should have been evicted")
+	}
 }
 
 func TestNotifyDisabledOrUnconfigured(t *testing.T) {

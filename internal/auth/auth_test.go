@@ -73,6 +73,28 @@ func TestRequireBearerMultiLegacy(t *testing.T) {
 	}
 }
 
+// Seeded GATEWAY_TOKEN that also exists as an access key must prefer the DB
+// path so tenancy controls (quota/allowlist/attribution) still apply.
+func TestRequireBearerMultiAccessKeyBeatsLegacy(t *testing.T) {
+	var gotID int64
+	var sawAuth bool
+	h := RequireBearerMulti("ak-good", fakeAuthn{id: 7}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a := AccessKeyAuthFromContext(r.Context())
+		if a != nil {
+			sawAuth = true
+			gotID = a.ID
+		}
+		w.WriteHeader(200)
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/x", nil)
+	req.Header.Set("Authorization", "Bearer ak-good")
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !sawAuth || gotID != 7 {
+		t.Fatalf("code=%d sawAuth=%v id=%d (access-key path must win over legacy)", rec.Code, sawAuth, gotID)
+	}
+}
+
 func TestRequireBearerMultiAccessKey(t *testing.T) {
 	var gotID int64
 	h := RequireBearerMulti("", fakeAuthn{id: 42}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

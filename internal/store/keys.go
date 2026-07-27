@@ -473,9 +473,9 @@ WHERE k.enabled = 1
 ORDER BY
   k.priority DESC` + orderExtra + `,
   CASE k.status WHEN 'valid' THEN 0 WHEN 'unknown' THEN 1 WHEN 'rate_limited' THEN 2 WHEN 'error' THEN 3 ELSE 4 END,
-  CASE WHEN (k.success_count + k.fail_count) = 0 THEN 0.5
-       ELSE CAST(k.success_count AS REAL) / CAST(k.success_count + k.fail_count AS REAL)
-  END DESC,
+  -- Laplace (add-one) smoothing: unsampled keys score 0.5; a single lucky
+  -- success cannot outrank a proven key forever.
+  CAST(k.success_count + 1 AS REAL) / CAST(k.success_count + k.fail_count + 2 AS REAL) DESC,
   k.fail_count ASC,
   k.success_count DESC,
   k.id ASC
@@ -587,6 +587,10 @@ type KeyOutcome struct {
 	Success       bool
 	Disable       bool
 	Probed        bool
+	// SkipFailCount leaves success_count/fail_count unchanged. Used for
+	// shared capacity saturation so quality-aware ordering is not poisoned
+	// by worker-pool limits that are not per-key faults.
+	SkipFailCount bool
 }
 
 func (s *Store) ApplyOutcome(ctx context.Context, id int64, o KeyOutcome) error {
@@ -632,7 +636,7 @@ func (s *Store) ApplyOutcome(ctx context.Context, id int64, o KeyOutcome) error 
 	}
 	if o.Success {
 		sets = append(sets, "success_count = success_count + 1")
-	} else {
+	} else if !o.SkipFailCount {
 		sets = append(sets, "fail_count = fail_count + 1")
 	}
 	if o.Disable {

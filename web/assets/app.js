@@ -2730,6 +2730,48 @@ function pageSettings() {
         </div>
       </div>
       <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">${t("backup_title")}</div>
+            <div class="panel-sub">${t("backup_sub")}</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">${t("backup_export_cfg")}</div>
+              <div class="setting-desc">${t("backup_export_cfg_desc")}</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-backup-export" ${state.backupBusy ? "disabled" : ""}>
+              ${icon("download")} ${t("backup_export_btn")}
+            </button>
+          </div>
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">${t("backup_db")}</div>
+              <div class="setting-desc">${t("backup_db_desc")}</div>
+              ${c.key_encryption ? `<div class="setting-desc" style="margin-top:6px;color:var(--warn)">${t("backup_files_warn")}</div>` : ""}
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btn-backup-db" ${state.backupBusy ? "disabled" : ""}>
+              ${icon("download")} ${t("backup_db_btn")}
+            </button>
+          </div>
+          <div class="setting-row setting-row-stack">
+            <div>
+              <div class="setting-title">${t("backup_import")}</div>
+              <div class="setting-desc">${t("backup_import_desc")}</div>
+            </div>
+            <div class="toolbar" style="flex-wrap:wrap;gap:8px">
+              <input type="file" id="backup-import-file" accept="application/json,.json" style="display:none" />
+              <button class="btn btn-ghost btn-sm" id="btn-backup-import" ${state.backupBusy ? "disabled" : ""}>
+                ${t("backup_import_btn")}
+              </button>
+            </div>
+          </div>
+          ${state.backupImportResult ? renderBackupImportResult(state.backupImportResult) : ""}
+        </div>
+      </div>
+      <div class="panel">
         <div class="panel-head"><div class="panel-title">${t("runtime_title")}</div></div>
         <div class="panel-body">
           <div class="setting-row"><div><div class="setting-title">${t("rt_upstream")}</div><div class="setting-desc mono">${escapeHtml(c.upstream || "—")}</div></div></div>
@@ -4223,6 +4265,146 @@ function bindPage() {
         toast(err.message, "err");
       }
     });
+    $("#btn-backup-export")?.addEventListener("click", () => exportBackupConfig());
+    $("#btn-backup-db")?.addEventListener("click", () => downloadBackupDB());
+    $("#btn-backup-import")?.addEventListener("click", () => {
+      $("#backup-import-file")?.click();
+    });
+    $("#backup-import-file")?.addEventListener("change", async (e) => {
+      const file = e.target?.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      await importBackupConfig(file);
+    });
+  }
+}
+
+function backupCountsLine(bucket) {
+  if (!bucket) return "—";
+  const inv = bucket.invalid ? t("backup_result_invalid", { n: bucket.invalid }) : "";
+  return t("backup_result_line", {
+    c: bucket.created ?? 0,
+    u: bucket.updated ?? 0,
+    s: bucket.skipped ?? 0,
+    invalid: inv,
+  });
+}
+
+function renderBackupImportResult(res) {
+  const settingsApplied = Array.isArray(res.settings_applied) ? res.settings_applied.length : 0;
+  const settingsRejected = Array.isArray(res.settings_rejected) ? res.settings_rejected.length : 0;
+  return `
+    <div class="setting-row setting-row-stack" style="margin-top:8px">
+      <div>
+        <div class="setting-title">${t("backup_result_title")}</div>
+        <div class="setting-desc mono">
+          ${t("backup_result_endpoints")}: ${backupCountsLine(res.endpoints)}<br/>
+          ${t("backup_result_api_keys")}: ${backupCountsLine(res.api_keys)}<br/>
+          ${t("backup_result_model_maps")}: ${backupCountsLine(res.model_maps)}<br/>
+          ${t("backup_result_access_keys")}: ${backupCountsLine(res.access_keys)}<br/>
+          ${t("backup_result_settings", { a: settingsApplied, r: settingsRejected })}
+        </div>
+      </div>
+    </div>`;
+}
+
+async function downloadAdminBlob(path, fallbackName, method = "GET") {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      "X-Admin-Token": state.token,
+    },
+  });
+  if (!res.ok) {
+    let msg = res.statusText || "request failed";
+    try {
+      const data = await res.json();
+      if (data && data.error) msg = typeof data.error === "string" ? data.error : JSON.stringify(data.error);
+    } catch { /* body may be binary */ }
+    const err = new Error(msg);
+    err.status = res.status;
+    if (res.status === 401) {
+      state.token = "";
+      localStorage.removeItem(TOKEN_KEY);
+      err.message = t("login_expired");
+      renderLogin();
+    }
+    throw err;
+  }
+  const cd = res.headers.get("Content-Disposition") || "";
+  const m = /filename=([^;]+)/i.exec(cd);
+  const name = m ? m[1].replace(/["']/g, "").trim() : fallbackName;
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function exportBackupConfig() {
+  if (state.backupBusy) return;
+  state.backupBusy = true;
+  render();
+  try {
+    await downloadAdminBlob(
+      "/admin/api/backup/export",
+      `somanyapikeys-config-${new Date().toISOString().slice(0, 10)}.json`
+    );
+    toast(t("toast_backup_exported"));
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    state.backupBusy = false;
+    render();
+  }
+}
+
+async function downloadBackupDB() {
+  if (state.backupBusy) return;
+  state.backupBusy = true;
+  render();
+  try {
+    await downloadAdminBlob(
+      "/admin/api/backup/db",
+      `somanyapikeys-${new Date().toISOString().slice(0, 10)}.db`,
+      "POST"
+    );
+    toast(t("toast_backup_db_done"));
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    state.backupBusy = false;
+    render();
+  }
+}
+
+async function importBackupConfig(file) {
+  if (state.backupBusy) return;
+  if (!confirm(t("backup_import_confirm"))) return;
+  state.backupBusy = true;
+  render();
+  try {
+    let text;
+    try {
+      text = await file.text();
+      JSON.parse(text);
+    } catch {
+      throw new Error(t("backup_invalid_json"));
+    }
+    const res = await api("/admin/api/backup/import", {
+      method: "POST",
+      body: text,
+    });
+    state.backupImportResult = res;
+    toast(t("toast_backup_imported"));
+    await refreshAll(false);
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    state.backupBusy = false;
+    render();
   }
 }
 

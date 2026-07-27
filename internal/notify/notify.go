@@ -55,6 +55,15 @@ const DefaultCooldown = 10 * time.Minute
 
 const defaultSendTimeout = 5 * time.Second
 
+// maxDedupeEntries hard-caps the in-memory cooldown map. Beyond this, the
+// oldest entries are evicted so unique model/key cardinality cannot grow
+// unbounded or silently disable cooldown.
+const maxDedupeEntries = 256
+
+// maxInflightPosts caps concurrent webhook POSTs so a multi-key disable wave
+// or unique-model pool-exhausted storm cannot pin the shared outbound client.
+const maxInflightPosts = 8
+
 // ErrNotConfigured is returned by Test when no webhook URL is set (maps to 400).
 var ErrNotConfigured = errors.New("webhook_url is not set")
 
@@ -88,12 +97,13 @@ type Notifier struct {
 	client *http.Client
 	log    *slog.Logger
 
-	mu      sync.Mutex
-	enabled bool
-	url     string
-	format  string
-	last    map[string]time.Time
-	now     func() time.Time
+	mu       sync.Mutex
+	enabled  bool
+	url      string
+	format   string
+	last     map[string]time.Time
+	inflight int
+	now      func() time.Time
 }
 
 // New builds a Notifier. client should be the guarded outbound HTTP client so
@@ -170,7 +180,7 @@ func (n *Notifier) Format() string {
 // Notify queues one event for async delivery. It never blocks the caller: the
 // cooldown check runs under a short mutex and the HTTP POST happens in its own
 // goroutine with a hard timeout. Duplicate (type, dedupe key) pairs inside the
-// cooldown window are dropped silently.
+// cooldown window are dropped silently. Concurrent posts are hard-capped.
 func (n *Notifier) Notify(ev Event) {
 	if n == nil {
 		return
@@ -193,16 +203,38 @@ func (n *Notifier) Notify(ev Event) {
 		n.mu.Unlock()
 		return
 	}
-	// Bound the dedupe map: keys embed endpoint/model ids and could otherwise
-	// grow for the process lifetime.
-	if len(n.last) > 256 {
+	if n.inflight >= maxInflightPosts {
+		n.mu.Unlock()
+		n.logger().Warn("webhook notify dropped: inflight cap",
+			"event", ev.Type, "inflight", maxInflightPosts)
+		return
+	}
+	// Bound the dedupe map: expire cooled entries first, then evict the oldest
+	// live entries so unique model/key storms cannot grow the map forever or
+	// disable cooldown for every new key.
+	if len(n.last) >= maxDedupeEntries {
 		for k, t := range n.last {
 			if now.Sub(t) >= cd {
 				delete(n.last, k)
 			}
 		}
 	}
+	for len(n.last) >= maxDedupeEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, t := range n.last {
+			if first || t.Before(oldestTime) {
+				oldestKey, oldestTime, first = k, t, false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(n.last, oldestKey)
+	}
 	n.last[key] = now
+	n.inflight++
 	postURL, format := n.url, n.format
 	n.mu.Unlock()
 
@@ -210,6 +242,13 @@ func (n *Notifier) Notify(ev Event) {
 		ev.At = now.UTC()
 	}
 	go func() {
+		defer func() {
+			n.mu.Lock()
+			if n.inflight > 0 {
+				n.inflight--
+			}
+			n.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), n.sendTimeout())
 		defer cancel()
 		if err := n.post(ctx, postURL, format, ev); err != nil {

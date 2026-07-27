@@ -251,8 +251,12 @@ func (s *Store) ImportBackup(ctx context.Context, pkg *BackupExport) (*BackupImp
 	ts := fmtTime(nowUTC())
 
 	endpointID := func(baseURL string) (int64, bool, error) {
+		norm, nerr := NormalizeBaseURL(baseURL)
+		if nerr != nil {
+			return 0, false, nil
+		}
 		var id int64
-		err := tx.QueryRowContext(ctx, `SELECT id FROM endpoints WHERE base_url = ? LIMIT 1`, baseURL).Scan(&id)
+		err := tx.QueryRowContext(ctx, `SELECT id FROM endpoints WHERE base_url = ? LIMIT 1`, norm).Scan(&id)
 		if err == sql.ErrNoRows {
 			return 0, false, nil
 		}
@@ -319,7 +323,7 @@ VALUES (?, ?, 0, ?, ?, ?)`, name, base, en, ts, ts); err != nil {
 			res.addError("key too short: " + KeyPrefix(plain))
 			continue
 		}
-		epID, ok, err := endpointID(strings.TrimRight(strings.TrimSpace(k.EndpointBaseURL), "/"))
+		epID, ok, err := endpointID(k.EndpointBaseURL)
 		if err != nil {
 			return nil, err
 		}
@@ -397,7 +401,7 @@ WHERE id = ?`, strings.TrimSpace(k.Label), epID, prio, wantEnabled, maxInflight,
 			continue
 		}
 		var epID int64
-		if base := strings.TrimRight(strings.TrimSpace(m.EndpointBaseURL), "/"); base != "" {
+		if base := strings.TrimSpace(m.EndpointBaseURL); base != "" {
 			id, ok, err := endpointID(base)
 			if err != nil {
 				return nil, err
@@ -469,7 +473,10 @@ UPDATE model_maps SET target_model = ?, enabled = ?, note = ?, updated_at = ? WH
 			wantEnabled = 1
 		}
 		var wantExpires any
-		if a.ExpiresAt != nil {
+		// Zero time.Time is non-nil but means "no expiry" in JSON (and would
+		// permanently fail auth as already-expired). Only future/past non-zero
+		// instants are written; zero clears the column.
+		if a.ExpiresAt != nil && !a.ExpiresAt.IsZero() {
 			wantExpires = fmtTime(*a.ExpiresAt)
 		}
 		hash := HashKey(plain)

@@ -40,9 +40,10 @@ func TestPickCandidatesSuccessRateOrder(t *testing.T) {
 	eps, _ := st.ListEndpoints(ctx)
 	epID := eps[0].ID
 
-	// Same priority + same status: order must follow Laplace-smoothed success rate.
-	good := importOne(t, st, "sk-rate-good-aaaaaaaa", epID, 100) // 90/10 → 0.9
-	bad := importOne(t, st, "sk-rate-bad-bbbbbbbb", epID, 100)   // 10/90 → 0.1
+	// Same priority + same status: order must follow Laplace-smoothed success rate
+	// (s+1)/(s+f+2): good 91/102≈0.89, fresh 1/2=0.5, bad 11/102≈0.11.
+	good := importOne(t, st, "sk-rate-good-aaaaaaaa", epID, 100) // 90/10
+	bad := importOne(t, st, "sk-rate-bad-bbbbbbbb", epID, 100)   // 10/90
 	fresh := importOne(t, st, "sk-rate-new-cccccccc", epID, 100) // 0/0 → 0.5
 
 	for id, counts := range map[int64][2]int{good: {90, 10}, bad: {10, 90}} {
@@ -61,9 +62,24 @@ func TestPickCandidatesSuccessRateOrder(t *testing.T) {
 	if len(cands) != 3 {
 		t.Fatalf("candidates=%d want 3", len(cands))
 	}
-	// Zero-sample key scores 0.5: between 0.9 and 0.1.
+	// Zero-sample key scores 0.5: between good and bad.
 	if got := []int64{cands[0].ID, cands[1].ID, cands[2].ID}; got[0] != good || got[1] != fresh || got[2] != bad {
 		t.Fatalf("order=%v want [%d %d %d] (good, fresh@0.5, bad)", got, good, fresh, bad)
+	}
+
+	// A single lucky success must not outrank a proven key (raw ratio would put lucky first).
+	lucky := importOne(t, st, "sk-rate-lucky-eeeeeeee", epID, 100)
+	if _, err := st.db.ExecContext(ctx,
+		`UPDATE api_keys SET success_count = 1, fail_count = 0 WHERE id = ?`, lucky); err != nil {
+		t.Fatal(err)
+	}
+	st.invalidateCandidateCache()
+	cands, err = st.PickCandidates(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].ID != good {
+		t.Fatalf("first=%d want proven good %d (Laplace), got order starting with lucky/raw", cands[0].ID, good)
 	}
 
 	// Priority still dominates success rate.

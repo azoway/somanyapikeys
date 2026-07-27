@@ -254,6 +254,9 @@ func (p *Pool) RecordFailure(ctx context.Context, id int64, cr ClassifyResult) e
 		CooldownUntil: until,
 		Success:       false,
 		Disable:       disable,
+		// Capacity is shared worker saturation, not a key fault — keep
+		// success_rate ranking intact across same-key capacity retries.
+		SkipFailCount: cr.Capacity,
 	})
 	if err == nil && disable {
 		p.notifyDisabled(ctx, id, cr)

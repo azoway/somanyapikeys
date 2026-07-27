@@ -214,8 +214,12 @@ func TestResponsesAPIRotationUsageMapping(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":"resp_ok","object":"response","usage":{"input_tokens":40,"output_tokens":60,"total_tokens":100}}`)
 	}))
 	defer up.Close()
-	env.addKey(t, up.URL, keyA, 200)
-	env.addKey(t, up.URL, keyB, 100)
+	// Production endpoints are base_url.../v1; forward() strips the client
+	// /v1 prefix and appends the remainder to base, so the upstream sees
+	// /v1/responses. A bare httptest root would yield /responses instead.
+	base := up.URL + "/v1"
+	env.addKey(t, base, keyA, 200)
+	env.addKey(t, base, keyB, 100)
 	if _, err := env.st.CreateModelMap(context.Background(), "client-model", "upstream-model", 0, ""); err != nil {
 		t.Fatalf("create model map: %v", err)
 	}

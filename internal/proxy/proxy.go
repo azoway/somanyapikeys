@@ -300,13 +300,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Model allowlist gate: matched against the CLIENT-requested model before
 	// any model-map rewrite, and before touching the pool — a disallowed model
 	// must not count against any upstream key.
+	//
+	// Responses resource ops (GET/DELETE/cancel under /v1/responses/{id}) have
+	// no top-level model; fail-closed empty-model would break first-class
+	// Responses under a non-empty allowlist. Create (POST /v1/responses) still
+	// requires a model when the allowlist is set.
 	if akAuth != nil && !akAuth.ModelAllowed(clientModel) {
-		msg := fmt.Sprintf("model %q is not allowed for this access key", clientModel)
-		writeErr(w, http.StatusForbidden, "model_not_allowed", msg)
-		reqLog.StatusCode = http.StatusForbidden
-		reqLog.ErrorMessage = msg
-		finish()
-		return
+		if !(clientModel == "" && isResponsesResourceOp(path)) {
+			msg := fmt.Sprintf("model %q is not allowed for this access key", clientModel)
+			writeErr(w, http.StatusForbidden, "model_not_allowed", msg)
+			reqLog.StatusCode = http.StatusForbidden
+			reqLog.ErrorMessage = msg
+			finish()
+			return
+		}
 	}
 
 	candidates, err := h.Pool.NextCandidatesForModel(r.Context(), max, clientModel)
@@ -997,6 +1004,16 @@ func (h *Handler) forward(
 // (/v1/responses), whose request/response shapes differ from chat.completions.
 func isResponsesPath(path string) bool {
 	return path == "/v1/responses" || strings.HasPrefix(path, "/v1/responses/")
+}
+
+// isResponsesResourceOp is true for paths under /v1/responses/{id}… (retrieve,
+// cancel, delete, …) where the request body typically has no top-level model.
+func isResponsesResourceOp(path string) bool {
+	if !strings.HasPrefix(path, "/v1/responses/") {
+		return false
+	}
+	rest := strings.Trim(path[len("/v1/responses/"):], "/")
+	return rest != ""
 }
 
 func wantsStream(body []byte, r *http.Request) bool {

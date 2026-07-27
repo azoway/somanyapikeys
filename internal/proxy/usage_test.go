@@ -73,6 +73,21 @@ func TestIsResponsesPath(t *testing.T) {
 	}
 }
 
+func TestIsResponsesResourceOp(t *testing.T) {
+	cases := map[string]bool{
+		"/v1/responses":                false, // create
+		"/v1/responses/":               false,
+		"/v1/responses/resp_123":       true,
+		"/v1/responses/resp_123/cancel": true,
+		"/v1/chat/completions":         false,
+	}
+	for path, want := range cases {
+		if got := isResponsesResourceOp(path); got != want {
+			t.Fatalf("isResponsesResourceOp(%q)=%v want %v", path, got, want)
+		}
+	}
+}
+
 func TestInjectStreamIncludeUsage(t *testing.T) {
 	in := []byte(`{"model":"m","stream":true,"messages":[]}`)
 	out, ok := injectStreamIncludeUsage(in)

@@ -36,14 +36,15 @@ OpenAI 兼容 API **中转 / Key 池网关**：多上游端点、优先级调度
 
 | 能力 | 说明 |
 |------|------|
-| OpenAI 兼容代理 | `/v1/chat/completions`、聚合 `/v1/models` 等，支持流式 SSE |
+| OpenAI 兼容代理 | `/v1/chat/completions`、`/v1/responses`、聚合 `/v1/models` 等，支持流式 SSE |
 | 多 API 端点 | 系统预置 + 自定义 base URL；创建时 SSRF 校验 |
-| Key 池调度 | 优先级 0–1000；额度用尽 / 鉴权失败 / 限流时自动换 Key |
+| Key 池调度 | 优先级 0–1000；成功率排序 + 可选 per-key 并发上限；额度用尽 / 鉴权失败 / 限流时自动换 Key |
 | 探测 | 定时或手动；用最小 `chat/completions` 真鉴权（**不用**不可靠的 `GET /models` 判活） |
-| 自动禁用 | 可选：失效 / 耗尽 Key 设为 `enabled=false` |
+| 自动禁用 | 可选：失效 / 耗尽 Key 设为 `enabled=false`；可 Webhook 告警 |
 | 模型探测 + 映射 | 缓存上游模型；客户端 model → 上游 id（全局或按端点）；支持批量导入 |
-| 日志 | 请求日志 + 调度日志；可配置保留条数与自动清理 |
-| 访问密钥 | 客户端调 `/v1` 的凭证，与上游厂商 Key 分离；在**总览**页管理 |
+| 日志与用量 | 请求 / 调度日志；按天用量 rollup 与仪表盘趋势 |
+| 访问密钥 | 客户端调 `/v1` 的凭证；支持过期、Token 配额、模型白名单、日志归属 |
+| 备份恢复 | 配置包导出/导入 + 在线数据库快照 |
 | 安全默认 | 无 `change-me-*` 弱口令；首次随机生成 Admin / 访问密钥 / 落盘加密密钥 |
 | 落盘加密 | AES-GCM；密钥自动生成或由环境变量指定 |
 | 可观测 | `GET /healthz`、可选 `GET /metrics`（Prometheus）、`/v1` 可选 per-IP 限流 |
@@ -335,7 +336,7 @@ api.example.com {
 
 | 文件 | 权限 | 说明 |
 |------|------|------|
-| `gateway.db`（及 `-wal` / `-shm`） | `0600` | 业务库；密钥材料可为 `enc:v2:…` 密文（当前写入格式）或 `enc:v1:…`（历史记录，永久可读） |
+| `gateway.db`（及 `-wal` / `-shm`） | `0600` | 业务库；密钥材料为 `enc:v2:…` 密文（当前写入与启动迁移目标格式）。若仍有未迁移的 `enc:v1:…` 行，仅依赖 secret 可读，启动成功后会重加密为 v2 |
 | `credentials.txt` | `0600` | 首次生成的 Admin / 访问密钥 / 加密密钥（**勿提交 Git**） |
 | `key_encryption.secret` | `0600` | 落盘加密密钥；与 DB **分开存放**，重启必需 |
 | `key_encryption.salt` | `0600` | `enc:v2:` 的 PBKDF2 盐（16 字节，hex 编码）；同样与 DB 分开存放，**重启必需**，重要性与 secret 等同 |
@@ -344,12 +345,13 @@ api.example.com {
 
 ### 关于 `key_encryption.salt`
 
-- **升级后首次启动会自动创建**：库已存在也不用手工干预，启动时若没有盐文件就随机生成一份并写入 `DB_PATH` 所在目录——因此**该目录必须可写**，否则启动失败。此时库内只有 `enc:v1:` 记录（解密只依赖 secret），不受影响；之后的新写入才是 `enc:v2:`。
-- **盐丢失不会让启动失败**：找不到盐文件就当作首次使用，重新生成一份并继续启动（只留一条 WARN 日志）。但用旧盐加密的 `enc:v2:` 记录从此**永久无法解密**，且要等到读取那条记录时才会报错。所以备份纪律必须按「和 secret 一样重要」执行，不能指望启动时的报错兜底。
+- **升级后首次启动会自动创建**：库已存在也不用手工干预，启动时若没有盐文件就随机生成一份并写入 `DB_PATH` 所在目录——因此**该目录必须可写**，否则启动失败。
+- **启动时会把可读的 `enc:v1:` 重加密为 `enc:v2:`**（`api_keys`、`access_keys`、`meta.admin_token`）。成功迁移后，这些记录**同时**需要 secret 与**当时生成的盐**才能解密。请勿再假设「历史 v1 永久只靠 secret 恢复」。
+- **盐丢失不会让启动失败**：找不到盐文件就当作首次使用，重新生成一份并继续启动（只留一条 WARN 日志）。但用旧盐加密的 `enc:v2:` 记录（含已迁移的前 v1）从此**永久无法解密**，且要等到读取那条记录时才会报错。所以备份纪律必须按「和 secret 一样重要」执行，不能指望启动时的报错兜底。
 - **盐损坏会让启动直接失败**：内容不是 16 字节 hex 时，程序拒绝用新盐覆盖（那等于报废全部 `enc:v2:` 记录），报错要求从备份恢复。
-- `enc:v1:` 历史记录只需要 `key_encryption.secret`；`enc:v2:` 需要 secret **与** salt 两者齐全。
+- 仍无法解密的 `enc:v1:` 行会跳过并告警，不阻塞启动。
 
-**备份**：请同时备份 SQLite、`key_encryption.secret` 与 `key_encryption.salt`（以及你保存的 `credentials.txt`）。**丢失加密密钥或盐中的任意一个，都将无法解密库内 `enc:v2:` 字段。**
+**备份**：请同时备份 SQLite、`key_encryption.secret` 与 `key_encryption.salt`（以及你保存的 `credentials.txt`）。管理台「设置 → 备份与恢复」可导出配置包 / 在线库快照；DB 快照**不含** secret/salt。**丢失加密密钥或盐中的任意一个，都将无法解密库内 `enc:v2:` 字段。**
 
 ---
 
@@ -374,6 +376,10 @@ api.example.com {
 | POST | `/admin/api/probe` | 批量状态探测 |
 | POST | `/admin/api/keys/{id}/test` | 单 Key 对话探测 |
 | GET/PUT | `/admin/api/settings` | 运行时设置 |
+| GET | `/admin/api/backup/export` | 导出配置包 JSON（含明文密钥） |
+| POST | `/admin/api/backup/db` | 在线 SQLite 快照（VACUUM INTO） |
+| POST | `/admin/api/backup/import` | 合并导入配置包 |
+| GET | `/admin/api/usage/series` | 按天用量趋势（仪表盘） |
 | POST | `/admin/api/logs/cleanup` | 立即清理日志 |
 | GET | `/admin/api/models` | 已缓存上游模型 |
 | POST | `/admin/api/models/discover` | 探测上游 `/models` |

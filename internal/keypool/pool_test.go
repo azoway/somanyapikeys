@@ -1,6 +1,8 @@
 package keypool
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/azoway/somanyapikeys/internal/store"
@@ -50,5 +52,47 @@ func TestClassifyCapacityFlag(t *testing.T) {
 	cr2 := Classify(503, `service unavailable`)
 	if cr2.Capacity {
 		t.Fatal("generic 503 should not set Capacity")
+	}
+}
+
+func TestRecordFailureCapacitySkipsFailCount(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "cap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	eps, _ := st.ListEndpoints(ctx)
+	res, err := st.ImportKeys(ctx, store.ImportOpts{
+		Keys: []string{"sk-cap-skip-fail-aaaaaaa"}, EndpointID: eps[0].ID, Priority: 100,
+	})
+	if err != nil || res.Inserted != 1 {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	keys, _, _ := st.ListKeys(ctx, store.KeyFilter{Limit: 10})
+	id := keys[0].ID
+	p := New(st, Config{})
+	cr := Classify(503, "worker local total request limit reached")
+	if !cr.Capacity {
+		t.Fatal("expected capacity classify")
+	}
+	if err := p.RecordFailure(ctx, id, cr); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RecordFailure(ctx, id, cr); err != nil {
+		t.Fatal(err)
+	}
+	keys, _, _ = st.ListKeys(ctx, store.KeyFilter{Limit: 10})
+	var got store.APIKey
+	for _, k := range keys {
+		if k.ID == id {
+			got = k
+		}
+	}
+	if got.FailCount != 0 {
+		t.Fatalf("capacity failures must not bump fail_count, got %d", got.FailCount)
+	}
+	if got.Status != store.StatusRateLimited {
+		t.Fatalf("status=%q want rate_limited", got.Status)
 	}
 }
