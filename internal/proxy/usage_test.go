@@ -24,6 +24,55 @@ func TestExtractUsageFromSSE(t *testing.T) {
 	}
 }
 
+// TestExtractUsageResponsesAPI covers the Responses API field scheme
+// (input_tokens/output_tokens) for a non-stream body.
+func TestExtractUsageResponsesAPI(t *testing.T) {
+	body := []byte(`{"id":"resp_1","object":"response","usage":{"input_tokens":40,"output_tokens":60,"total_tokens":100}}`)
+	p, c, tot := extractUsage(body)
+	if p != 40 || c != 60 || tot != 100 {
+		t.Fatalf("responses usage got %d %d %d", p, c, tot)
+	}
+	// total derived when absent
+	p, c, tot = extractUsage([]byte(`{"usage":{"input_tokens":8,"output_tokens":9}}`))
+	if p != 8 || c != 9 || tot != 17 {
+		t.Fatalf("responses derived total got %d %d %d", p, c, tot)
+	}
+}
+
+// TestExtractUsageResponsesCompleted covers the streaming Responses API where
+// usage rides on the response.completed event nested under "response".
+func TestExtractUsageResponsesCompleted(t *testing.T) {
+	event := []byte(`{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":12,"output_tokens":34,"total_tokens":46}}}`)
+	p, c, tot := extractUsage(event)
+	if p != 12 || c != 34 || tot != 46 {
+		t.Fatalf("nested response.usage got %d %d %d", p, c, tot)
+	}
+	// and through the SSE scanner, mixed with earlier delta events that carry no usage
+	sse := []byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":34,\"total_tokens\":46}}}\n\n")
+	p, c, tot = extractUsageFromSSE(sse)
+	if p != 12 || c != 34 || tot != 46 {
+		t.Fatalf("sse responses.completed got %d %d %d", p, c, tot)
+	}
+}
+
+// TestIsResponsesPath pins the path predicate that gates chat-only rewrites.
+func TestIsResponsesPath(t *testing.T) {
+	cases := map[string]bool{
+		"/v1/responses":          true,
+		"/v1/responses/":         true,
+		"/v1/responses/resp_123": true,
+		"/v1/chat/completions":   false,
+		"/v1/responsesX":         false,
+		"/v1/embeddings":         false,
+	}
+	for path, want := range cases {
+		if got := isResponsesPath(path); got != want {
+			t.Fatalf("isResponsesPath(%q)=%v want %v", path, got, want)
+		}
+	}
+}
+
 func TestInjectStreamIncludeUsage(t *testing.T) {
 	in := []byte(`{"model":"m","stream":true,"messages":[]}`)
 	out, ok := injectStreamIncludeUsage(in)

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -175,6 +176,66 @@ func chatReq(body string) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	return r
+}
+
+func responsesReq(body string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+// TestResponsesAPIRotationUsageMapping exercises /v1/responses end-to-end through
+// forward(): 401 on key A rotates to key B, the model map rewrites the upstream
+// model, and usage is read from the Responses field scheme (input/output_tokens).
+func TestResponsesAPIRotationUsageMapping(t *testing.T) {
+	requireSockets(t)
+	env := newProxyEnv(t)
+	keyA := "sk-test-key-aaaa0001"
+	keyB := "sk-test-key-bbbb0002"
+	var gotModel, gotPath string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+keyA {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"invalid api key","type":"invalid_request_error"}}`)
+			return
+		}
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		if v, ok := m["model"].(string); ok {
+			gotModel = v
+		}
+		// Responses API request must not carry chat-only stream_options.
+		if _, bad := m["stream_options"]; bad {
+			t.Errorf("upstream received stream_options on /v1/responses")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_ok","object":"response","usage":{"input_tokens":40,"output_tokens":60,"total_tokens":100}}`)
+	}))
+	defer up.Close()
+	env.addKey(t, up.URL, keyA, 200)
+	env.addKey(t, up.URL, keyB, 100)
+	if _, err := env.st.CreateModelMap(context.Background(), "client-model", "upstream-model", 0, ""); err != nil {
+		t.Fatalf("create model map: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	env.h.ServeHTTP(rec, responsesReq(`{"model":"client-model","input":"hi"}`))
+
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"resp_ok"`) {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/v1/responses" {
+		t.Fatalf("upstream path=%q want /v1/responses", gotPath)
+	}
+	if gotModel != "upstream-model" {
+		t.Fatalf("upstream model=%q want upstream-model (map not applied)", gotModel)
+	}
+	lr, ok := env.sink.lastReq()
+	if !ok || !lr.Success || lr.PromptTokens != 40 || lr.CompletionTokens != 60 || lr.TotalTokens != 100 || lr.Attempts != 2 {
+		t.Fatalf("request log %+v ok=%v", lr, ok)
+	}
 }
 
 func TestKeyRotation401Then200(t *testing.T) {

@@ -259,7 +259,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	stream := wantsStream(body, r)
 	clientModel := extractModel(body)
-	if stream && h.StreamIncludeUsage {
+	// stream_options.include_usage is a chat.completions concept; the Responses
+	// API (/v1/responses) rejects the field and always emits usage on its
+	// response.completed event, so never inject it there.
+	if stream && h.StreamIncludeUsage && !isResponsesPath(path) {
 		if rewritten, ok := injectStreamIncludeUsage(body); ok {
 			body = rewritten
 		}
@@ -990,6 +993,12 @@ func (h *Handler) forward(
 	return resp.StatusCode, respBody, resp.Header, nil
 }
 
+// isResponsesPath reports whether the request targets the OpenAI Responses API
+// (/v1/responses), whose request/response shapes differ from chat.completions.
+func isResponsesPath(path string) bool {
+	return path == "/v1/responses" || strings.HasPrefix(path, "/v1/responses/")
+}
+
 func wantsStream(body []byte, r *http.Request) bool {
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		return true
@@ -1086,28 +1095,60 @@ func (r *byteRing) Bytes() []byte {
 	return r.buf
 }
 
-// extractUsage reads OpenAI-compatible usage from a non-stream JSON response body.
+// usageTokens is one usage object in either the chat.completions scheme
+// (prompt_tokens/completion_tokens) or the Responses API scheme
+// (input_tokens/output_tokens). total_tokens is shared.
+type usageTokens struct {
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+}
+
+func (u usageTokens) normalize() (prompt, completion, total int64) {
+	prompt = u.PromptTokens
+	if prompt == 0 {
+		prompt = u.InputTokens
+	}
+	completion = u.CompletionTokens
+	if completion == 0 {
+		completion = u.OutputTokens
+	}
+	total = u.TotalTokens
+	if total == 0 && (prompt > 0 || completion > 0) {
+		total = prompt + completion
+	}
+	return prompt, completion, total
+}
+
+// extractUsage reads token usage from a non-stream JSON response body. It
+// accepts both the chat.completions field scheme (prompt_tokens/
+// completion_tokens) and the Responses API scheme (input_tokens/output_tokens),
+// and finds the usage object whether it sits at the top level ("usage", both
+// non-stream shapes) or nested under "response.usage" (a Responses API
+// response.completed SSE event).
 func extractUsage(body []byte) (prompt, completion, total int64) {
 	if len(body) == 0 {
 		return 0, 0, 0
 	}
 	var m struct {
-		Usage *struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-			TotalTokens      int64 `json:"total_tokens"`
-		} `json:"usage"`
+		Usage    *usageTokens `json:"usage"`
+		Response *struct {
+			Usage *usageTokens `json:"usage"`
+		} `json:"response"`
 	}
-	if err := json.Unmarshal(body, &m); err != nil || m.Usage == nil {
+	if err := json.Unmarshal(body, &m); err != nil {
 		return 0, 0, 0
 	}
-	prompt = m.Usage.PromptTokens
-	completion = m.Usage.CompletionTokens
-	total = m.Usage.TotalTokens
-	if total == 0 && (prompt > 0 || completion > 0) {
-		total = prompt + completion
+	u := m.Usage
+	if u == nil && m.Response != nil {
+		u = m.Response.Usage
 	}
-	return prompt, completion, total
+	if u == nil {
+		return 0, 0, 0
+	}
+	return u.normalize()
 }
 
 // extractUsageFromSSE scans SSE data lines for the last usage object (stream_options.include_usage).
