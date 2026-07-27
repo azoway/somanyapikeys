@@ -376,9 +376,11 @@ func (s *Store) UpdateLabel(ctx context.Context, id int64, label string) error {
 }
 
 // invalidateCandidateCache drops cached key picks (call after pool-affecting writes).
+// Bumps candCacheGen so an in-flight uncached fill cannot reinstall a stale snapshot.
 func (s *Store) invalidateCandidateCache() {
 	s.candCacheMu.Lock()
 	s.candCache = nil
+	s.candCacheGen++
 	s.candCacheMu.Unlock()
 }
 
@@ -408,6 +410,7 @@ func (s *Store) PickCandidatesForModel(ctx context.Context, limit int, clientMod
 			return out, nil
 		}
 	}
+	gen := s.candCacheGen
 	s.candCacheMu.Unlock()
 
 	keys, err := s.pickCandidatesForModelUncached(ctx, limit, clientModel)
@@ -415,16 +418,19 @@ func (s *Store) PickCandidatesForModel(ctx context.Context, limit int, clientMod
 		return nil, err
 	}
 	s.candCacheMu.Lock()
-	if s.candCache == nil {
-		s.candCache = make(map[string]candCacheEntry, 8)
-	}
-	// Store copy; APIKey values include decrypted secrets in process memory (same as hot path).
-	stored := make([]APIKey, len(keys))
-	copy(stored, keys)
-	s.candCache[cacheKey] = candCacheEntry{at: time.Now(), keys: stored, limit: limit}
-	// Bound map size
-	if len(s.candCache) > 64 {
-		s.candCache = map[string]candCacheEntry{cacheKey: s.candCache[cacheKey]}
+	// If the pool changed while we queried, drop this snapshot — do not poison the cache.
+	if gen == s.candCacheGen {
+		if s.candCache == nil {
+			s.candCache = make(map[string]candCacheEntry, 8)
+		}
+		// Store copy; APIKey values include decrypted secrets in process memory (same as hot path).
+		stored := make([]APIKey, len(keys))
+		copy(stored, keys)
+		s.candCache[cacheKey] = candCacheEntry{at: time.Now(), keys: stored, limit: limit}
+		// Bound map size
+		if len(s.candCache) > 64 {
+			s.candCache = map[string]candCacheEntry{cacheKey: s.candCache[cacheKey]}
+		}
 	}
 	s.candCacheMu.Unlock()
 	return keys, nil

@@ -39,6 +39,10 @@ type Options struct {
 	// HTTPClient is the shared upstream client. Required so the connection
 	// cap is actually global instead of one pool per constructing package.
 	HTTPClient *http.Client
+	// Build identity from cmd/server ldflags (shown in admin config / dashboard).
+	Version string
+	Commit  string
+	Date    string
 }
 
 func New(opts Options) http.Handler {
@@ -137,8 +141,11 @@ func New(opts Options) http.Handler {
 		Notify:    opts.Notify,
 		Config:    opts.Config,
 		// Full /v1 stack so admin chat exercises real client path (access key + pool).
-		Proxy: proxyHandler,
-		Log:   log,
+		Proxy:   proxyHandler,
+		Log:     log,
+		Version: opts.Version,
+		Commit:  opts.Commit,
+		Date:    opts.Date,
 	}
 	adminMux := http.NewServeMux()
 	api.Routes(adminMux)

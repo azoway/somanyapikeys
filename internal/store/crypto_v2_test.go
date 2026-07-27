@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -326,6 +327,118 @@ func TestKeyEncryptionSaltEmptyFileIsFatal(t *testing.T) {
 				t.Fatalf("salt file was rewritten to %q (err=%v); a corrupt salt must be left for recovery", b, err)
 			}
 		})
+	}
+}
+
+// TestKeyEncryptionSecretEmptyFileIsFatal mirrors salt: empty secret must not
+// regenerate (that would orphan every sealed row after a crashed write).
+func TestKeyEncryptionSecretEmptyFileIsFatal(t *testing.T) {
+	cases := map[string]string{
+		"empty":        "",
+		"whitespace":   " \n\t\n",
+		"bare env key": "KEY_ENCRYPTION_SECRET=\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "t.db")
+			path := KeyEncryptionSecretPath(dbPath)
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := BootstrapKeyEncryption(dbPath, "", slog.New(slog.DiscardHandler)); err == nil {
+				t.Fatal("empty secret file must be fatal, not silently regenerated")
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != content {
+				t.Fatalf("secret file was rewritten to %q (err=%v)", b, err)
+			}
+		})
+	}
+}
+
+// TestKeyEncryptionSecretConcurrentCreate: O_EXCL first-boot must converge on
+// one secret (same race class as salt).
+func TestKeyEncryptionSecretConcurrentCreate(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	const n = 16
+	secrets := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			b, err := BootstrapKeyEncryption(dbPath, "", slog.New(slog.DiscardHandler))
+			secrets[i], errs[i] = b.Secret, err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("racer %d: %v", i, errs[i])
+		}
+		if secrets[i] == "" || secrets[i] != secrets[0] {
+			t.Fatalf("racer %d secret mismatch (empty=%v)", i, secrets[i] == "")
+		}
+	}
+}
+
+// TestMissingSaltWithSealedDBIsFatal: restore footgun — DB present, salt gone.
+func TestMissingSaltWithSealedDBIsFatal(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "t.db")
+	secret := "restore-footgun-secret-long-enough"
+	st, err := OpenWithOptions(dbPath, OpenOptions{KeyEncryptionSecret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportKeys(context.Background(), ImportOpts{
+		Keys: []string{"nvapi-restore-test-aaaaaaaaaaaaaaaa"}, Priority: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	saltPath := KeyEncryptionSaltPath(dbPath)
+	if err := os.Remove(saltPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadOrCreateKeyEncryptionSalt(dbPath, slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("missing salt beside sealed DB must be fatal")
+	}
+	if _, err := os.Stat(saltPath); !os.IsNotExist(err) {
+		t.Fatalf("salt must not be regenerated: %v", err)
+	}
+}
+
+// TestMissingSecretWithSealedDBIsFatal: restore footgun — DB present, secret gone.
+func TestMissingSecretWithSealedDBIsFatal(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "t.db")
+	secret := "restore-footgun-secret-long-enough-2"
+	st, err := OpenWithOptions(dbPath, OpenOptions{KeyEncryptionSecret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportKeys(context.Background(), ImportOpts{
+		Keys: []string{"nvapi-restore-test-bbbbbbbbbbbbbbbb"}, Priority: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	secPath := KeyEncryptionSecretPath(dbPath)
+	if err := os.Remove(secPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	// OpenWithOptions still has secret in memory via options; bootstrap path is what operators hit.
+	if _, err := BootstrapKeyEncryption(dbPath, "", slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("missing secret beside sealed DB must be fatal")
+	}
+	if _, err := os.Stat(secPath); !os.IsNotExist(err) {
+		t.Fatalf("secret must not be regenerated: %v", err)
 	}
 }
 

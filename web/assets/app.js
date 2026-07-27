@@ -109,6 +109,8 @@ const I18N = {
     dash_output: "输出",
     dash_overview: "概览",
     dash_overview_sub: "最近探测 {time} · 自动禁用失效 {auto}",
+    dash_version: "版本 {version}",
+    dash_version_commit: "版本 {version} · {commit}",
     dash_probe_all: "立即全量探测",
     dash_import_keys: "导入 Key",
     dash_tokens_title: "Tokens",
@@ -557,6 +559,8 @@ const I18N = {
     dash_output: "Output",
     dash_overview: "Overview",
     dash_overview_sub: "Last probe {time} · auto-disable {auto}",
+    dash_version: "Version {version}",
+    dash_version_commit: "Version {version} · {commit}",
     dash_probe_all: "Probe all",
     dash_import_keys: "Import",
     dash_tokens_title: "Token usage",
@@ -1443,6 +1447,17 @@ function usageTrendPanel() {
       </section>`;
 }
 
+function dashVersionLine() {
+  const ver = (state.config && state.config.version) || "";
+  if (!ver) return "";
+  const commit = (state.config && state.config.commit) || "";
+  const label = commit
+    ? t("dash_version_commit", { version: ver, commit })
+    : t("dash_version", { version: ver });
+  const title = (state.config && state.config.build_date) || "";
+  return `<div class="dash-section-sub mono" title="${escapeHtml(title)}">${escapeHtml(label)}</div>`;
+}
+
 function pageDashboard() {
   const s = state.stats || {};
   const cards = [
@@ -1506,6 +1521,7 @@ function pageDashboard() {
               time: fmtTime(s.last_probe_at),
               auto: s.probe_auto_disable ? t("on_short") : t("off_short"),
             })}</div>
+            ${dashVersionLine()}
           </div>
           <div class="toolbar">
             <button class="btn btn-secondary btn-sm" id="dash-probe">${icon("play")} ${t("dash_probe_all")}</button>
@@ -4290,9 +4306,16 @@ function backupCountsLine(bucket) {
   });
 }
 
+function settingsMapCount(v) {
+  if (Array.isArray(v)) return v.length;
+  if (v && typeof v === "object") return Object.keys(v).length;
+  return 0;
+}
+
 function renderBackupImportResult(res) {
-  const settingsApplied = Array.isArray(res.settings_applied) ? res.settings_applied.length : 0;
-  const settingsRejected = Array.isArray(res.settings_rejected) ? res.settings_rejected.length : 0;
+  // API returns applied/rejected as maps (key → value/reason), not arrays.
+  const settingsApplied = settingsMapCount(res.settings_applied);
+  const settingsRejected = settingsMapCount(res.settings_rejected);
   return `
     <div class="setting-row setting-row-stack" style="margin-top:8px">
       <div>

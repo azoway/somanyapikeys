@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -403,41 +402,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for {
 			attempts++
 
-			// Per-key concurrency cap (MaxInflight, 0 = unlimited). Unlike the
-			// endpoint+model limiter below this NEVER waits: a saturated key says
-			// nothing about the other candidates, so skip straight to the next key
-			// instead of queueing the request on this one.
-			keyHeld := false
-			if key.MaxInflight > 0 {
-				if !h.keyInflight.tryAcquire(key.ID, key.MaxInflight) {
-					msg := fmt.Sprintf("key inflight cap reached (max_inflight=%d)", key.MaxInflight)
-					lastStatus = http.StatusServiceUnavailable
-					lastErrMsg = msg
-					lastBody = []byte(fmt.Sprintf(
-						`{"error":{"message":%q,"type":"gateway_error","code":"key_inflight_full"}}`, msg))
-					lastHdr = http.Header{}
-					lastHdr.Set("Retry-After", "2")
-					lastCapacity = true
-					h.logSchedule(store.ScheduleLog{
-						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
-						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
-						Action: "skip_key_inflight", StatusCode: 503, Classify: store.StatusRateLimited,
-						Message: msg, CreatedAt: time.Now().UTC(),
-					})
-					break // next candidate key
-				}
-				keyHeld = true
-			}
-			// Idempotent: called right after forward returns (streams included —
-			// forward only returns once the upstream body is consumed and closed)
-			// and on the endpoint-limiter failure paths that never reach forward.
-			releaseKey := func() {
-				if keyHeld {
-					keyHeld = false
-					h.keyInflight.release(key.ID)
-				}
-			}
-
 			// Log "selected" once per key pick — not on every capacity same-key retry
 			// (avoids schedule-log stampede under worker saturation).
 			if !keySelectedLogged {
@@ -449,16 +413,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				keySelectedLogged = true
 			}
 
-			// Soft queue so we do not stampede a shared worker pool (e.g. NIM 48 slots).
+			// Soft queue first so we do not stampede a shared worker pool (e.g. NIM).
 			// Streams hold upstream slots longest, so they must acquire too.
+			// Key max_inflight is reserved only AFTER the endpoint slot is held —
+			// otherwise a free key waiting on the queue would look "full" to peers
+			// and invert skip_key_inflight semantics for the whole wait window.
 			var release func()
 			if lim := h.limiter(); lim != nil {
 				var acqErr error
 				release, acqErr = lim.acquire(r.Context(), inflightKey(key.EndpointID, mappedModel))
 				if acqErr != nil {
-					// No upstream attempt happens on this key; free its slot on
-					// every sub-path (client-cancel return, respondLast, endpoint switch).
-					releaseKey()
 					if r.Context().Err() != nil {
 						// Client gone while queued — nobody to answer, key not at fault.
 						h.logSchedule(store.ScheduleLog{
@@ -512,6 +476,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					i = nextIdx - 1
 					break
 				}
+			}
+
+			// Per-key concurrency cap (MaxInflight, 0 = unlimited). NEVER waits:
+			// a saturated key says nothing about other candidates. Acquired only
+			// after the endpoint slot so queue wait does not occupy key capacity.
+			keyHeld := false
+			releaseKey := func() {
+				if keyHeld {
+					keyHeld = false
+					h.keyInflight.release(key.ID)
+				}
+			}
+			if key.MaxInflight > 0 {
+				if !h.keyInflight.tryAcquire(key.ID, key.MaxInflight) {
+					if release != nil {
+						release()
+						release = nil
+					}
+					msg := fmt.Sprintf("key inflight cap reached (max_inflight=%d)", key.MaxInflight)
+					lastStatus = http.StatusServiceUnavailable
+					lastErrMsg = msg
+					lastBody = []byte(fmt.Sprintf(
+						`{"error":{"message":%q,"type":"gateway_error","code":"key_inflight_full"}}`, msg))
+					lastHdr = http.Header{}
+					lastHdr.Set("Retry-After", "2")
+					lastCapacity = true
+					h.logSchedule(store.ScheduleLog{
+						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
+						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
+						Action: "skip_key_inflight", StatusCode: 503, Classify: store.StatusRateLimited,
+						Message: msg, CreatedAt: time.Now().UTC(),
+					})
+					break // next candidate key
+				}
+				keyHeld = true
 			}
 
 			attemptStart := time.Now()
@@ -595,7 +594,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					})
 				} else {
 					cr := keypool.Classify(status, string(respBody))
-					_ = h.Pool.RecordFailure(context.Background(), key.ID, cr)
+					if blameKeyForClientError(status, cr) {
+						_ = h.Pool.RecordFailure(context.Background(), key.ID, cr)
+					}
 					h.logSchedule(store.ScheduleLog{
 						RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 						EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
@@ -658,15 +659,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 
 			cr := keypool.Classify(status, string(respBody))
-			_ = h.Pool.RecordFailure(r.Context(), key.ID, cr)
+			if blameKeyForClientError(status, cr) {
+				_ = h.Pool.RecordFailure(r.Context(), key.ID, cr)
+			}
 			lastErrMsg = cr.Message
 			lastCapacity = cr.Capacity
 			h.log().Info("upstream non-2xx, maybe switch key",
 				"key_id", key.ID, "status", status, "classify", cr.Status,
 				"capacity", cr.Capacity, "attempt", attempts, "request_id", reqID)
 
-			// Do not retry non-retryable or bad request (not key related)
-			if !cr.Retryable || (status == 400 && !strings.Contains(strings.ToLower(string(respBody)), "api key")) {
+			// Do not retry non-retryable, pure client 4xx, or bad request (not key related).
+			// Resource 404 (e.g. Responses retrieve on wrong key) also stops rotation —
+			// switching keys only multiplies fail_count without recovering the object.
+			clientOnly := status >= 400 && status < 500 && !blameKeyForClientError(status, cr)
+			if !cr.Retryable || clientOnly || (status == 400 && !strings.Contains(strings.ToLower(string(respBody)), "api key")) {
 				h.logSchedule(store.ScheduleLog{
 					RequestID: reqID, Attempt: attempts, KeyID: key.ID, KeyPrefix: key.KeyPrefix,
 					EndpointID: key.EndpointID, EndpointURL: base, Priority: key.Priority,
@@ -807,8 +813,9 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, reqID stri
 		ClientIP:  clientIP(r),
 		CreatedAt: time.Now().UTC(),
 	}
-	if a := auth.AccessKeyAuthFromContext(r.Context()); a != nil {
-		reqLog.AccessKeyID = &a.ID
+	akAuth := auth.AccessKeyAuthFromContext(r.Context())
+	if akAuth != nil {
+		reqLog.AccessKeyID = &akAuth.ID
 	}
 	if err != nil {
 		writeErr(w, 500, "internal_error", err.Error())
@@ -824,8 +831,13 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, reqID stri
 	if models == nil {
 		models = []store.GatewayModel{}
 	}
+	// Honor access-key model allowlist on listing too — chat already enforces
+	// it, and leaking the full catalog would defeat multi-tenant isolation.
 	data := make([]map[string]any, 0, len(models))
 	for _, m := range models {
+		if akAuth != nil && !akAuth.ModelAllowed(m.ID) {
+			continue
+		}
 		data = append(data, map[string]any{
 			"id":       m.ID,
 			"object":   "model",
@@ -1018,21 +1030,39 @@ func isResponsesResourceOp(path string) bool {
 	return rest != ""
 }
 
+// wantsStream decides whether this request is handled as SSE.
+// Body "stream" wins when present (explicit false must not be overridden by
+// Accept: text/event-stream). Accept is only a fallback when the body has no
+// stream field (or is not JSON).
 func wantsStream(body []byte, r *http.Request) bool {
-	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if len(body) > 0 {
+		var m map[string]any
+		if err := json.Unmarshal(body, &m); err == nil {
+			if v, ok := m["stream"].(bool); ok {
+				return v
+			}
+		}
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+}
+
+// blameKeyForClientError is false for pure client/validation 4xx that should
+// not demote a key's quality score (bad body, unknown resource id, etc.).
+// Auth/quota/rate/capacity class failures still blame the key.
+func blameKeyForClientError(status int, cr keypool.ClassifyResult) bool {
+	if status < 400 || status >= 500 {
 		return true
 	}
-	if len(body) == 0 {
+	if cr.Capacity || cr.QuotaExhausted || cr.Disable {
+		return true
+	}
+	switch cr.Status {
+	case store.StatusInvalid, store.StatusExhausted, store.StatusRateLimited:
+		return true
+	default:
+		// Generic 4xx (404 resource miss, 422 validation, non-key 400, …).
 		return false
 	}
-	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
-		return false
-	}
-	if v, ok := m["stream"].(bool); ok {
-		return v
-	}
-	return false
 }
 
 func extractModel(body []byte) string {
@@ -1326,31 +1356,18 @@ func NewGuardedHTTPClient(timeout time.Duration, maxConns int, dialGuard func(ne
 			},
 		}
 		tr.DialContext = dialer.DialContext
+		// Redirect hops are re-checked by DialContext's Control after DNS
+		// resolves the next host. Do not call dialGuard with an unresolved
+		// hostname here — OutboundAddrGuard expects "ip:port" and would
+		// reject every legitimate public hostname redirect.
 		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("stopped after 5 redirects")
-			}
-			if err := dialGuard("tcp", guardHostPort(req.URL)); err != nil {
-				return fmt.Errorf("redirect to %s refused: %w", req.URL.Host, err)
 			}
 			return nil
 		}
 	}
 	return client
-}
-
-// guardHostPort returns "host:port" for a redirect target, defaulting the port
-// from the scheme so the guard sees the same shape as a dial address.
-func guardHostPort(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		if u.Scheme == "http" {
-			port = "80"
-		} else {
-			port = "443"
-		}
-	}
-	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // ParseRetryAfterSeconds is a helper for tests.

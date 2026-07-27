@@ -6,6 +6,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -228,9 +229,10 @@ func KeyEncryptionSaltPath(dbPath string) string {
 	return filepath.Join(dataDir(dbPath), KeyEncryptionSaltFile)
 }
 
-// saltWriteGrace bounds how long an empty salt file is treated as "a concurrent
-// creator opened it but has not written yet" before it is declared corrupt.
-const saltWriteGrace = 500 * time.Millisecond
+// sidecarWriteGrace bounds how long an empty salt/secret file is treated as
+// "a concurrent O_EXCL creator opened it but has not written yet" before it is
+// declared corrupt.
+const sidecarWriteGrace = 500 * time.Millisecond
 
 // readExistingSaltFile returns the salt from a file that already exists. An
 // empty (or whitespace-only) file gets a short grace period for a concurrent
@@ -238,7 +240,7 @@ const saltWriteGrace = 500 * time.Millisecond
 // write and is as fatal as garbage content — regenerating would silently
 // orphan every enc:v2 record in the database.
 func readExistingSaltFile(path string) ([]byte, error) {
-	deadline := time.Now().Add(saltWriteGrace)
+	deadline := time.Now().Add(sidecarWriteGrace)
 	for {
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -261,8 +263,77 @@ func readExistingSaltFile(path string) ([]byte, error) {
 	}
 }
 
+// readExistingSecretFile returns the secret from a file that already exists.
+// Empty/whitespace (after a short concurrent-write grace) is fatal — same
+// rationale as the salt sidecar: regenerating would orphan every sealed row.
+func readExistingSecretFile(path string) (string, error) {
+	deadline := time.Now().Add(sidecarWriteGrace)
+	for {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read encryption secret: %w", err)
+		}
+		sec := strings.TrimSpace(string(b))
+		if strings.HasPrefix(sec, "KEY_ENCRYPTION_SECRET=") {
+			sec = strings.TrimSpace(strings.TrimPrefix(sec, "KEY_ENCRYPTION_SECRET="))
+		}
+		if sec == "" && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if sec == "" {
+			return "", fmt.Errorf("%s is empty or corrupt; restore KEY_ENCRYPTION_SECRET from backup — regenerating would permanently orphan sealed key material", path)
+		}
+		return sec, nil
+	}
+}
+
+// dbHasSealedKeyMaterial reports whether the SQLite file already holds at-rest
+// ciphertext. Used to refuse silent salt regeneration after a partial restore
+// (DB without salt/secret) that would otherwise brick every sealed row.
+func dbHasSealedKeyMaterial(dbPath string) bool {
+	st, err := os.Stat(dbPath)
+	if err != nil || st.Size() == 0 {
+		return false
+	}
+	db, err := sql.Open("sqlite", dbPath+"?mode=ro&_pragma=busy_timeout(2000)")
+	if err != nil {
+		// Unreadable DB: fail open for salt create only if we cannot tell —
+		// caller still treats missing salt + existing secret carefully.
+		return false
+	}
+	defer func() { _ = db.Close() }()
+	// Single-connection peek; ignore missing tables (pre-migrate / empty).
+	var n int
+	q := `
+SELECT (
+  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_keys') +
+  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='access_keys') +
+  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta')
+)`
+	if err := db.QueryRow(q).Scan(&n); err != nil || n == 0 {
+		return false
+	}
+	checks := []string{
+		`SELECT 1 FROM api_keys WHERE key_value LIKE 'enc:v1:%' OR key_value LIKE 'enc:v2:%' LIMIT 1`,
+		`SELECT 1 FROM access_keys WHERE key_value LIKE 'enc:v1:%' OR key_value LIKE 'enc:v2:%' LIMIT 1`,
+		`SELECT 1 FROM meta WHERE value LIKE 'enc:v1:%' OR value LIKE 'enc:v2:%' LIMIT 1`,
+	}
+	for _, c := range checks {
+		var one int
+		if err := db.QueryRow(c).Scan(&one); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // loadOrCreateKeyEncryptionSalt returns the persisted enc:v2 KDF salt beside dbPath,
 // generating a random one (0600, owner-only dir) on first use.
+//
+// If the salt file is missing but the database already contains sealed key
+// material, generation is refused: a fresh salt would make every enc:v2 row
+// permanently unreadable (common after restoring only gateway.db).
 func loadOrCreateKeyEncryptionSalt(dbPath string, log *slog.Logger) (salt []byte, generated bool, err error) {
 	if log == nil {
 		log = slog.Default()
@@ -283,6 +354,10 @@ func loadOrCreateKeyEncryptionSalt(dbPath string, log *slog.Logger) (salt []byte
 		return existing, false, nil
 	} else if !os.IsNotExist(serr) {
 		return nil, false, fmt.Errorf("read encryption salt: %w", serr)
+	}
+
+	if dbHasSealedKeyMaterial(dbPath) {
+		return nil, false, fmt.Errorf("%s is missing but the database already contains encrypted key material; restore key_encryption.salt (and key_encryption.secret) from backup — generating a new salt would permanently orphan those rows", path)
 	}
 
 	salt = make([]byte, encSaltLen)
@@ -379,47 +454,68 @@ func bootstrapEncryptionSecret(dbPath, envSecret string, log *slog.Logger) (Encr
 		out.FromEnv = true
 		warnIfWeakEncryptionSecret(log, "env", envSecret)
 		// Persist for restarts without env (local convenience); do not overwrite a different existing file.
-		if b, err := os.ReadFile(filePath); err == nil {
-			existing := strings.TrimSpace(string(b))
-			if existing != "" && existing != envSecret {
+		if _, err := os.Stat(filePath); err == nil {
+			existing, rerr := readExistingSecretFile(filePath)
+			if rerr != nil {
+				// Empty/corrupt file with env set: use env, leave file for operator.
+				log.Warn("key_encryption.secret is empty or corrupt; using KEY_ENCRYPTION_SECRET from env",
+					"file", filePath, "err", rerr)
+			} else if existing != envSecret {
 				log.Warn("KEY_ENCRYPTION_SECRET env differs from key_encryption.secret file; using env",
 					"file", filePath)
 			}
 		} else if os.IsNotExist(err) {
-			if err := os.WriteFile(filePath, []byte(envSecret+"\n"), 0o600); err != nil {
+			if err := writeSecretFileExclusive(filePath, envSecret); err != nil {
 				log.Warn("could not write key_encryption.secret from env", "err", err)
 			} else {
-				_ = os.Chmod(filePath, 0o600)
 				log.Info("wrote KEY_ENCRYPTION_SECRET to file for restarts without env", "path", filePath)
 			}
+		} else {
+			return out, fmt.Errorf("stat encryption secret: %w", err)
 		}
 		return out, nil
 	}
 
-	if b, err := os.ReadFile(filePath); err == nil {
-		sec := strings.TrimSpace(string(b))
-		// allow KEY_ENCRYPTION_SECRET=value style lines
-		if strings.HasPrefix(sec, "KEY_ENCRYPTION_SECRET=") {
-			sec = strings.TrimSpace(strings.TrimPrefix(sec, "KEY_ENCRYPTION_SECRET="))
+	if _, err := os.Stat(filePath); err == nil {
+		sec, rerr := readExistingSecretFile(filePath)
+		if rerr != nil {
+			// File exists but empty/corrupt: fail closed (do not regenerate).
+			return out, rerr
 		}
-		if sec != "" {
-			out.Secret = sec
-			out.FromFile = true
-			warnIfWeakEncryptionSecret(log, "file", sec)
-			_ = os.Chmod(filePath, 0o600)
-			return out, nil
-		}
+		out.Secret = sec
+		out.FromFile = true
+		warnIfWeakEncryptionSecret(log, "file", sec)
+		_ = os.Chmod(filePath, 0o600)
+		return out, nil
+	} else if !os.IsNotExist(err) {
+		return out, fmt.Errorf("stat encryption secret: %w", err)
 	}
 
-	// Generate
+	// Refuse to invent a new secret when the DB already holds ciphertext —
+	// that is the "restored gateway.db without secret file" footgun.
+	if dbHasSealedKeyMaterial(dbPath) {
+		return out, fmt.Errorf("%s is missing but the database already contains encrypted key material; restore KEY_ENCRYPTION_SECRET (and key_encryption.salt) from backup — generating a new secret would permanently orphan those rows", filePath)
+	}
+
+	// Generate with O_EXCL so concurrent first boots share one secret.
 	sec, err := GenerateKeyEncryptionSecret()
 	if err != nil {
 		return out, err
 	}
-	if err := os.WriteFile(filePath, []byte(sec+"\n"), 0o600); err != nil {
+	if err := writeSecretFileExclusive(filePath, sec); err != nil {
+		if os.IsExist(err) {
+			// Another process won the create; adopt their secret.
+			winner, rerr := readExistingSecretFile(filePath)
+			if rerr != nil {
+				return out, rerr
+			}
+			out.Secret = winner
+			out.FromFile = true
+			warnIfWeakEncryptionSecret(log, "file", winner)
+			return out, nil
+		}
 		return out, fmt.Errorf("write key encryption secret: %w", err)
 	}
-	_ = os.Chmod(filePath, 0o600)
 	out.Secret = sec
 	out.Generated = true
 	out.FromFile = true
@@ -428,6 +524,24 @@ func bootstrapEncryptionSecret(dbPath, envSecret string, log *slog.Logger) (Encr
 		"path", filePath,
 	)
 	return out, nil
+}
+
+// writeSecretFileExclusive creates path with O_EXCL and writes the secret.
+// Returns os.ErrExist (wrapped via IsExist) when another process created first.
+func writeSecretFileExclusive(path, secret string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write([]byte(secret + "\n")); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(path, 0o600)
+	return nil
 }
 
 // HashKey returns a stable SHA-256 hex digest of the plain API key (for uniqueness).

@@ -74,41 +74,32 @@ func parseExpiresAt(raw string) (*time.Time, error) {
 
 func (a *API) createAccessKey(w http.ResponseWriter, r *http.Request) {
 	var req createAccessKeyReq
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
 	expires, err := parseExpiresAt(req.ExpiresAt)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.TokenQuota != nil && *req.TokenQuota < 0 {
-		writeErr(w, 400, "token_quota must be >= 0")
-		return
+	opts := store.CreateAccessKeyOpts{
+		Label:         req.Label,
+		Plain:         req.Key,
+		ExpiresAt:     expires,
+		AllowedModels: req.AllowedModels,
 	}
-	ak, err := a.Store.CreateAccessKey(r.Context(), req.Label, req.Key)
+	if req.TokenQuota != nil {
+		if *req.TokenQuota < 0 {
+			writeErr(w, 400, "token_quota must be >= 0")
+			return
+		}
+		opts.TokenQuota = *req.TokenQuota
+	}
+	ak, err := a.Store.CreateAccessKeyWithOpts(r.Context(), opts)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
-	}
-	if expires != nil {
-		if err := a.Store.SetAccessKeyExpiresAt(r.Context(), ak.ID, expires); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		ak.ExpiresAt = expires
-	}
-	if req.TokenQuota != nil {
-		if err := a.Store.SetAccessKeyTokenQuota(r.Context(), ak.ID, *req.TokenQuota); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		ak.TokenQuota = *req.TokenQuota
-	}
-	if m := store.NormalizeAllowedModels(req.AllowedModels); m != "" {
-		if err := a.Store.SetAccessKeyAllowedModels(r.Context(), ak.ID, m); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		ak.AllowedModels = m
 	}
 	// full key only in this response
 	noStore(w)

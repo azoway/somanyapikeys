@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -88,6 +89,9 @@ func newHarness(t *testing.T, tweak func(*config.Config)) *harness {
 		Logs:     nopSink{},
 		Metrics:  reg,
 		Log:      discardLogger(),
+		Version:  "v0.7.1-test",
+		Commit:   "abc1234",
+		Date:     "2026-07-27T00:00:00Z",
 	})
 	return &harness{h: h, st: st, cfg: cfg, reg: reg}
 }
@@ -233,6 +237,63 @@ func TestV1LegacyGatewayTokenAccepted(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+legacy+"x")
 	if rec := hn.do(r); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("near-miss legacy token = %d, want 401", rec.Code)
+	}
+}
+
+// Bootstrap-style: GATEWAY_TOKEN secret is also an access_keys row. Disabling
+// the row must revoke /v1 access even though Config.GatewayToken still matches.
+func TestV1DisabledSeededGatewayTokenIs401(t *testing.T) {
+	const secret = "sk-gw-seeded-disabled-0000000000"
+	hn := newHarness(t, func(c *config.Config) { c.GatewayToken = secret })
+	ctx := context.Background()
+
+	ak, err := hn.st.CreateAccessKey(ctx, "from GATEWAY_TOKEN", secret)
+	if err != nil {
+		t.Fatalf("CreateAccessKey: %v", err)
+	}
+	// While enabled, same secret uses the access-key path (not 401).
+	r := newReq("POST", "/v1/chat/completions", chatBody)
+	r.Header.Set("Authorization", "Bearer "+secret)
+	if rec := hn.do(r); rec.Code == http.StatusUnauthorized {
+		t.Fatalf("enabled seeded key got 401: %s", rec.Body.String())
+	}
+
+	if err := hn.st.SetAccessKeyEnabled(ctx, ak.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	r = newReq("POST", "/v1/chat/completions", chatBody)
+	r.Header.Set("Authorization", "Bearer "+secret)
+	rec := hn.do(r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled seeded key = %d, want 401 (no legacy fallthrough); body=%q",
+			rec.Code, rec.Body.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// /admin/api config (build identity for dashboard)
+// ---------------------------------------------------------------------------
+
+func TestAdminConfigExposesVersion(t *testing.T) {
+	hn := newHarness(t, nil)
+	r := newReq("GET", "/admin/api/config", "")
+	r.Header.Set("Authorization", "Bearer "+testAdminToken)
+	rec := hn.do(r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["version"] != "v0.7.1-test" {
+		t.Fatalf("version=%v want v0.7.1-test", body["version"])
+	}
+	if body["commit"] != "abc1234" {
+		t.Fatalf("commit=%v", body["commit"])
+	}
+	if body["build_date"] != "2026-07-27T00:00:00Z" {
+		t.Fatalf("build_date=%v", body["build_date"])
 	}
 }
 

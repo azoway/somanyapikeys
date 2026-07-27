@@ -32,6 +32,11 @@ type API struct {
 	// Log is optional; nil falls back to slog.Default().
 	Log *slog.Logger
 
+	// Build identity (ldflags from cmd/server). Empty fields are omitted from config JSON.
+	Version string
+	Commit  string
+	Date    string
+
 	rtOnce sync.Once
 	rt     *runtimecfg.Manager
 }
@@ -105,7 +110,12 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 	accessN, _ := a.Store.CountAccessKeys(r.Context())
+	ver := strings.TrimSpace(a.Version)
+	if ver == "" {
+		ver = "dev"
+	}
 	out := map[string]any{
+		"version":                      ver,
 		"upstream":                     a.Config.Upstream,
 		"listen":                       a.Config.Listen,
 		"retry_max_key_switches":       a.Config.RetryMaxKeySwitches,
@@ -131,6 +141,12 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"access_keys_count":            accessN,
 		"legacy_gateway_token":         a.Config.GatewayToken != "",
 		"base_url_hint":                "/v1",
+	}
+	if c := strings.TrimSpace(a.Commit); c != "" && c != "none" {
+		out["commit"] = c
+	}
+	if d := strings.TrimSpace(a.Date); d != "" && d != "unknown" {
+		out["build_date"] = d
 	}
 	if path, _ := a.Store.GetMeta(r.Context(), store.MetaCredentialsNote); path != "" {
 		out["credentials_file"] = path

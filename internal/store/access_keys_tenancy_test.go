@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,11 +67,14 @@ func TestAccessKeyExpiryAuth(t *testing.T) {
 				}
 			}
 			auth, err := st.AuthenticateAccessKey(ctx, plain)
-			if err != nil {
-				t.Fatal(err)
+			if tc.wantOK {
+				if err != nil || auth == nil {
+					t.Fatalf("auth ok expected: auth=%v err=%v", auth, err)
+				}
+				return
 			}
-			if got := auth != nil; got != tc.wantOK {
-				t.Fatalf("auth ok=%v want %v", got, tc.wantOK)
+			if auth != nil || !errors.Is(err, ErrAccessKeyRejected) {
+				t.Fatalf("auth rejected expected: auth=%v err=%v", auth, err)
 			}
 		})
 	}
@@ -91,8 +95,57 @@ func TestAccessKeyExpirySlowPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, err := st.AuthenticateAccessKey(ctx, plain)
-	if err != nil || auth != nil {
-		t.Fatalf("expired legacy key must fail auth: %v %v", auth, err)
+	if auth != nil || !errors.Is(err, ErrAccessKeyRejected) {
+		t.Fatalf("expired legacy key must reject: auth=%v err=%v", auth, err)
+	}
+}
+
+func TestAccessKeyDisabledRejects(t *testing.T) {
+	st := openTenancyStore(t)
+	ctx := context.Background()
+	plain := "sk-gw-disabled-case-00000000000"
+	ak, err := st.CreateAccessKey(ctx, "off", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAccessKeyEnabled(ctx, ak.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := st.AuthenticateAccessKey(ctx, plain)
+	if auth != nil || !errors.Is(err, ErrAccessKeyRejected) {
+		t.Fatalf("disabled key must reject: auth=%v err=%v", auth, err)
+	}
+}
+
+func TestCreateAccessKeyWithOptsAtomic(t *testing.T) {
+	st := openTenancyStore(t)
+	ctx := context.Background()
+	exp := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	ak, err := st.CreateAccessKeyWithOpts(ctx, CreateAccessKeyOpts{
+		Label:         "team",
+		Plain:         "sk-gw-opts-atomic-000000000000",
+		ExpiresAt:     &exp,
+		TokenQuota:    500,
+		AllowedModels: " gpt-4o , gpt-4o-mini ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ak.TokenQuota != 500 || ak.AllowedModels != "gpt-4o,gpt-4o-mini" {
+		t.Fatalf("create opts not applied: %+v", ak)
+	}
+	if ak.ExpiresAt == nil || !ak.ExpiresAt.Equal(exp) {
+		t.Fatalf("expires_at=%v want %v", ak.ExpiresAt, exp)
+	}
+	got, err := st.GetAccessKey(ctx, ak.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TokenQuota != 500 || got.AllowedModels != "gpt-4o,gpt-4o-mini" {
+		t.Fatalf("persisted %+v", got)
+	}
+	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
+		t.Fatalf("persisted expires_at=%v want %v", got.ExpiresAt, exp)
 	}
 }
 

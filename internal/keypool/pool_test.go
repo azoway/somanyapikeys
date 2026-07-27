@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/azoway/somanyapikeys/internal/store"
 )
@@ -92,7 +93,73 @@ func TestRecordFailureCapacitySkipsFailCount(t *testing.T) {
 	if got.FailCount != 0 {
 		t.Fatalf("capacity failures must not bump fail_count, got %d", got.FailCount)
 	}
-	if got.Status != store.StatusRateLimited {
-		t.Fatalf("status=%q want rate_limited", got.Status)
+	// Capacity must not demote status either — rate_limited ranks below valid
+	// and would poison quality-aware ordering across the pool.
+	if got.Status != store.StatusValid {
+		t.Fatalf("status=%q want valid (capacity must not demote ranking status)", got.Status)
+	}
+}
+
+func TestNextCandidatesPreservesStatusBands(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "rr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	eps, _ := st.ListEndpoints(ctx)
+	// Two same-priority keys: one proven valid, one rate_limited.
+	res, err := st.ImportKeys(ctx, store.ImportOpts{
+		Keys:       []string{"sk-rr-valid-aaaaaaaaaaaa", "sk-rr-rl-bbbbbbbbbbbb"},
+		EndpointID: eps[0].ID, Priority: 50,
+	})
+	if err != nil || res.Inserted != 2 {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	keys, _, _ := st.ListKeys(ctx, store.KeyFilter{Limit: 10})
+	if len(keys) < 2 {
+		t.Fatal("need 2 keys")
+	}
+	// Make first key a strong valid winner, second rate_limited (still eligible).
+	if err := st.ApplyOutcome(ctx, keys[0].ID, store.KeyOutcome{
+		Status: store.StatusValid, Success: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyOutcome(ctx, keys[0].ID, store.KeyOutcome{
+		Status: store.StatusValid, Success: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().UTC().Add(-time.Minute) // expired cooldown — still eligible
+	if err := st.ApplyOutcome(ctx, keys[1].ID, store.KeyOutcome{
+		Status: store.StatusRateLimited, LastError: "429", CooldownUntil: &until,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	validID, rlID := keys[0].ID, keys[1].ID
+
+	p := New(st, Config{})
+	// Many picks: valid key must always come before rate_limited when both eligible.
+	for i := 0; i < 20; i++ {
+		cands, err := p.NextCandidates(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vi, ri := -1, -1
+		for j, k := range cands {
+			if k.ID == validID {
+				vi = j
+			}
+			if k.ID == rlID {
+				ri = j
+			}
+		}
+		if vi < 0 || ri < 0 {
+			t.Fatalf("pick %d missing keys: cands=%+v", i, cands)
+		}
+		if vi > ri {
+			t.Fatalf("pick %d: valid key at %d after rate_limited at %d — RR must not cross status bands", i, vi, ri)
+		}
 	}
 }

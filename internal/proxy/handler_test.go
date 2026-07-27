@@ -650,7 +650,8 @@ func TestGuardedClientRedirects(t *testing.T) {
 	}))
 	defer redir.Close()
 
-	// Guard must re-run on the redirect hop and refuse the denied target host.
+	// Guard runs on DialContext after DNS (ip:port). Denying the target port
+	// must still refuse the redirect hop.
 	c := NewGuardedHTTPClient(0, 0, func(network, address string) error {
 		if strings.HasSuffix(address, ":"+tu.Port()) {
 			return errors.New("target denied")
@@ -660,6 +661,25 @@ func TestGuardedClientRedirects(t *testing.T) {
 	if _, err := c.Get(redir.URL); err == nil || !strings.Contains(err.Error(), "target denied") {
 		t.Fatalf("want redirect refusal, got %v", err)
 	}
+
+	// Production-style guard rejects unresolved hostnames. Redirect Location
+	// hosts are hostnames before dial — CheckRedirect must not call the guard
+	// with them, or every public redirect would fail.
+	prodStyle := NewGuardedHTTPClient(0, 0, func(network, address string) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			host = address
+		}
+		if net.ParseIP(host) == nil {
+			return errors.New("unresolved address")
+		}
+		return nil
+	})
+	resp, err := prodStyle.Get(redir.URL)
+	if err != nil {
+		t.Fatalf("hostname redirect must succeed under ip-only guard: %v", err)
+	}
+	_ = resp.Body.Close()
 
 	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/again", http.StatusFound)
@@ -726,6 +746,54 @@ func TestModelAllowlistBlocksWithoutUpstreamCall(t *testing.T) {
 	// No key blame either.
 	if k := keyByPriority(t, env.st, 100); k.FailCount != 0 || k.SuccessCount != 0 {
 		t.Fatalf("upstream key counters moved: fail=%d success=%d", k.FailCount, k.SuccessCount)
+	}
+}
+
+func TestServeModelsHonorsAllowlist(t *testing.T) {
+	env := newProxyEnv(t)
+	ctx := context.Background()
+	if _, err := env.st.CreateModelMap(ctx, "allowed-model", "up-a", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.CreateModelMap(ctx, "secret-model", "up-b", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restricted key: only allowed-model is listed.
+	ak := &store.AccessKeyAuth{ID: 9, AllowedModels: []string{"allowed-model"}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	env.h.ServeHTTP(rec, withAccessKey(req, ak))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data) != 1 || body.Data[0].ID != "allowed-model" {
+		t.Fatalf("filtered models=%+v want only allowed-model", body.Data)
+	}
+	lr, ok := env.sink.lastReq()
+	if !ok || lr.AccessKeyID == nil || *lr.AccessKeyID != 9 {
+		t.Fatalf("attribution: %+v ok=%v", lr, ok)
+	}
+
+	// Empty allowlist (or no access-key context) still returns the full catalog.
+	rec2 := httptest.NewRecorder()
+	env.h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec2.Code != 200 {
+		t.Fatalf("code=%d", rec2.Code)
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data) < 2 {
+		t.Fatalf("unfiltered catalog size=%d want >=2", len(body.Data))
 	}
 }
 

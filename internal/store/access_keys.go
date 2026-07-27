@@ -6,11 +6,17 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ErrAccessKeyRejected means the Bearer secret matches a known access_keys row
+// that is disabled or expired. Auth middleware must fail closed and must not
+// fall through to legacy GATEWAY_TOKEN for the same secret.
+var ErrAccessKeyRejected = errors.New("access key rejected")
 
 // AccessKey is a client credential for calling the gateway /v1 API.
 // Distinct from APIKey (upstream provider keys in the pool).
@@ -200,23 +206,40 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DES
 	return s.refreshAccessKeyHashGap(context.Background())
 }
 
-// refreshAccessKeyHashGap recounts enabled rows lacking key_hash (gates the
-// decrypt-scan slow path). Caller must hold s.mu or be in single-user setup
-// (migrate/bootstrap).
+// refreshAccessKeyHashGap recounts rows lacking key_hash (gates the
+// decrypt-scan slow path). Includes disabled rows so a hashless revoked
+// secret still takes the slow path and fails closed. Caller must hold s.mu
+// or be in single-user setup (migrate/bootstrap).
 func (s *Store) refreshAccessKeyHashGap(ctx context.Context) error {
 	var n int64
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM access_keys WHERE key_hash = '' OR key_hash IS NULL`).Scan(&n); err != nil {
 		return err
 	}
 	s.accessKeyHashGap.Store(n)
 	return nil
 }
 
+// CreateAccessKeyOpts holds optional tenancy fields applied atomically on insert.
+type CreateAccessKeyOpts struct {
+	Label         string
+	Plain         string // empty = auto-generate
+	ExpiresAt     *time.Time
+	TokenQuota    int64
+	AllowedModels string
+}
+
 // CreateAccessKey inserts a client key. If plain is empty, generates one.
 // Returns the record with full Key populated once.
 func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*AccessKey, error) {
-	label = strings.TrimSpace(label)
+	return s.CreateAccessKeyWithOpts(ctx, CreateAccessKeyOpts{Label: label, Plain: plain})
+}
+
+// CreateAccessKeyWithOpts inserts a client key and optional expiry / quota /
+// allowlist in a single statement so a partial create cannot go live.
+func (s *Store) CreateAccessKeyWithOpts(ctx context.Context, opts CreateAccessKeyOpts) (*AccessKey, error) {
+	label := strings.TrimSpace(opts.Label)
+	plain := opts.Plain
 	var err error
 	if strings.TrimSpace(plain) == "" {
 		plain, err = GenerateAccessKeySecret()
@@ -230,6 +253,10 @@ func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*Acce
 	if len(plain) < 12 {
 		return nil, fmt.Errorf("access key too short")
 	}
+	if opts.TokenQuota < 0 {
+		return nil, fmt.Errorf("token_quota must be >= 0")
+	}
+	allowed := NormalizeAllowedModels(opts.AllowedModels)
 	stored, err := s.sealKey(plain)
 	if err != nil {
 		return nil, err
@@ -237,6 +264,10 @@ func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*Acce
 	hash := HashKey(plain)
 	prefix := KeyPrefix(plain)
 	ts := fmtTime(nowUTC())
+	var expires any
+	if opts.ExpiresAt != nil {
+		expires = fmtTime(*opts.ExpiresAt)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,22 +280,32 @@ func (s *Store) CreateAccessKey(ctx context.Context, label, plain string) (*Acce
 		return nil, fmt.Errorf("access key already exists")
 	}
 	res, err := s.db.ExecContext(ctx, `
-INSERT INTO access_keys (key_value, key_hash, key_prefix, label, enabled, rate_limit_per_min, created_at)
-VALUES (?, ?, ?, ?, 1, 0, ?)`, stored, hash, prefix, label, ts)
+INSERT INTO access_keys (
+  key_value, key_hash, key_prefix, label, enabled, rate_limit_per_min,
+  expires_at, token_quota, allowed_models, created_at
+) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`,
+		stored, hash, prefix, label, expires, opts.TokenQuota, allowed, ts)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	_ = s.refreshAccessKeyHashGap(ctx)
-	return &AccessKey{
+	ak := &AccessKey{
 		ID:              id,
 		Key:             plain,
 		KeyPrefix:       prefix,
 		Label:           label,
 		Enabled:         true,
 		RateLimitPerMin: 0,
+		TokenQuota:      opts.TokenQuota,
+		AllowedModels:   allowed,
 		CreatedAt:       nowUTC(),
-	}, nil
+	}
+	if opts.ExpiresAt != nil {
+		t := opts.ExpiresAt.UTC()
+		ak.ExpiresAt = &t
+	}
+	return ak, nil
 }
 
 // GetAccessKey returns one client key by id.
@@ -389,7 +430,7 @@ func (s *Store) SetAccessKeyEnabled(ctx context.Context, id int64, enabled bool)
 	if n == 0 {
 		return fmt.Errorf("not found")
 	}
-	// Enabling/disabling a legacy hashless row changes the slow-path gate.
+	// Gap recount is cheap; keep it so any concurrent hash heal stays consistent.
 	_ = s.refreshAccessKeyHashGap(ctx)
 	return nil
 }
@@ -536,15 +577,18 @@ var (
 
 // ValidateAccessKey checks Bearer token against enabled client keys.
 // On success optionally touches last_used_at (throttled).
+// Disabled/expired known secrets return (false, ErrAccessKeyRejected).
 func (s *Store) ValidateAccessKey(ctx context.Context, plain string) (bool, error) {
 	auth, err := s.AuthenticateAccessKey(ctx, plain)
 	return auth != nil, err
 }
 
 // AuthenticateAccessKey validates the client key and returns id + limits for
-// hot-path use. Expired keys are rejected exactly like a wrong key; quota
-// exhaustion is NOT an auth failure — the fields are surfaced so the /v1
-// middleware can answer 429 instead of 401.
+// hot-path use. A wrong/unknown secret returns (nil, nil). A secret that
+// matches a disabled or expired row returns (nil, ErrAccessKeyRejected) so
+// callers must not fall through to legacy GATEWAY_TOKEN. Quota exhaustion is
+// NOT an auth failure — the fields are surfaced so the /v1 middleware can
+// answer 429 instead of 401.
 func (s *Store) AuthenticateAccessKey(ctx context.Context, plain string) (*AccessKeyAuth, error) {
 	plain = strings.TrimSpace(plain)
 	if plain == "" {
@@ -571,18 +615,16 @@ FROM access_keys WHERE key_hash = ? LIMIT 1`,
 	if err != nil {
 		return nil, err
 	}
-	if enabled != 1 {
-		return nil, nil
-	}
-	if accessKeyExpired(expires) {
-		return nil, nil
-	}
 	opened, err := s.openKey(stored)
 	if err != nil {
 		return nil, err
 	}
 	if !secureEqual(opened, plain) {
+		// Hash collision or corrupt seal: treat as unknown (allow legacy fallback).
 		return nil, nil
+	}
+	if enabled != 1 || accessKeyExpired(expires) {
+		return nil, ErrAccessKeyRejected
 	}
 	s.touchAccessKeyLastUsed(id)
 	return &AccessKeyAuth{
@@ -623,16 +665,18 @@ func (s *Store) touchAccessKeyLastUsed(id int64) {
 }
 
 func (s *Store) authenticateAccessKeySlow(ctx context.Context, plain string) (*AccessKeyAuth, error) {
-	// Skip the decrypt-scan entirely when every enabled row already carries a
-	// hash: unknown tokens then cost one indexed miss, not a full-table scan.
+	// Skip the decrypt-scan entirely when every row already carries a hash:
+	// unknown tokens then cost one indexed miss, not a full-table scan.
+	// (Must include disabled rows so a hashless disabled secret still rejects
+	// rather than falling through to legacy GATEWAY_TOKEN.)
 	if s.accessKeyHashGap.Load() == 0 {
 		return nil, nil
 	}
 	s.mu.RLock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, COALESCE(rate_limit_per_min,0), key_value,
+SELECT id, enabled, COALESCE(rate_limit_per_min,0), key_value,
        expires_at, COALESCE(token_quota,0), COALESCE(tokens_used,0), COALESCE(allowed_models,'')
-FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`)
+FROM access_keys WHERE key_hash = '' OR key_hash IS NULL`)
 	if err != nil {
 		s.mu.RUnlock()
 		return nil, err
@@ -640,31 +684,36 @@ FROM access_keys WHERE enabled = 1 AND (key_hash = '' OR key_hash IS NULL)`)
 	var match *AccessKeyAuth
 	for rows.Next() {
 		var id int64
+		var enabled int
 		var rpm int
 		var stored string
 		var expires sql.NullString
 		var quota, used int64
 		var allowed string
-		if err := rows.Scan(&id, &rpm, &stored, &expires, &quota, &used, &allowed); err != nil {
+		if err := rows.Scan(&id, &enabled, &rpm, &stored, &expires, &quota, &used, &allowed); err != nil {
 			_ = rows.Close()
 			s.mu.RUnlock()
 			return nil, err
-		}
-		if accessKeyExpired(expires) {
-			continue
 		}
 		opened, err := s.openKey(stored)
 		if err != nil {
 			continue
 		}
-		if secureEqual(opened, plain) {
-			match = &AccessKeyAuth{
-				ID: id, RateLimitPerMin: rpm,
-				TokenQuota: quota, TokensUsed: used,
-				AllowedModels: splitAllowedModels(allowed),
-			}
-			break
+		if !secureEqual(opened, plain) {
+			continue
 		}
+		// Secret matches a known row: never treat as unknown for legacy fallback.
+		if enabled != 1 || accessKeyExpired(expires) {
+			_ = rows.Close()
+			s.mu.RUnlock()
+			return nil, ErrAccessKeyRejected
+		}
+		match = &AccessKeyAuth{
+			ID: id, RateLimitPerMin: rpm,
+			TokenQuota: quota, TokensUsed: used,
+			AllowedModels: splitAllowedModels(allowed),
+		}
+		break
 	}
 	err = rows.Err()
 	_ = rows.Close()

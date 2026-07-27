@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -180,7 +181,7 @@ func TestAccessKeySlowPathHealAndSkip(t *testing.T) {
 		t.Fatalf("fast-path auth after heal: %v %v", auth, err)
 	}
 
-	// Toggling a hashless row updates the gate.
+	// Hashless disabled rows still count toward the gap so revoke stays fail-closed.
 	plain2 := "sk-gw-legacy-heal-333333333333"
 	insertLegacyAccessKey(t, st, plain2)
 	if err := st.refreshAccessKeyHashGap(ctx); err != nil {
@@ -193,8 +194,12 @@ func TestAccessKeySlowPathHealAndSkip(t *testing.T) {
 	if err := st.SetAccessKeyEnabled(ctx, id2, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.accessKeyHashGap.Load(); got != 0 {
-		t.Fatalf("gap after disabling legacy row=%d want 0", got)
+	if got := st.accessKeyHashGap.Load(); got != 1 {
+		t.Fatalf("gap after disabling legacy row=%d want 1 (disabled hashless still scanned)", got)
+	}
+	auth, err = st.AuthenticateAccessKey(ctx, plain2)
+	if !errors.Is(err, ErrAccessKeyRejected) || auth != nil {
+		t.Fatalf("disabled hashless key must reject: auth=%v err=%v", auth, err)
 	}
 }
 

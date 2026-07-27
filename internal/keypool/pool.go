@@ -48,12 +48,34 @@ func (p *Pool) AutoDisable() bool {
 	return p.cfg.AutoDisableInvalid
 }
 
-// NextCandidates returns up to n keys ordered by priority (desc), with fair rotation within same priority.
+// NextCandidates returns up to n keys ordered by priority (desc), with fair
+// rotation only within the same priority+status band (see NextCandidatesForModel).
 func (p *Pool) NextCandidates(ctx context.Context, n int) ([]store.APIKey, error) {
 	return p.NextCandidatesForModel(ctx, n, "")
 }
 
+// statusRank matches PickCandidatesForModel's status CASE so RR never promotes
+// a rate_limited/error key ahead of a valid peer in the same priority.
+func statusRank(status string) int {
+	switch status {
+	case store.StatusValid:
+		return 0
+	case store.StatusUnknown:
+		return 1
+	case store.StatusRateLimited:
+		return 2
+	case store.StatusError:
+		return 3
+	default:
+		return 4
+	}
+}
+
 // NextCandidatesForModel prefers keys whose endpoint can serve clientModel (discovery / maps).
+//
+// SQL already ranks by priority → model affinity → status → Laplace success rate.
+// Fairness RR only rotates true ties (same priority, status rank, and success/fail
+// counters) so affinity and quality order from SQL are never shuffled across bands.
 func (p *Pool) NextCandidatesForModel(ctx context.Context, n int, clientModel string) ([]store.APIKey, error) {
 	if n < 1 {
 		n = 5
@@ -66,15 +88,26 @@ func (p *Pool) NextCandidatesForModel(ctx context.Context, n int, clientModel st
 		return nil, nil
 	}
 
-	// Group by priority, rotate within each group for fairness, preserve priority order.
 	type group struct {
 		prio int
+		rank int
+		succ int64
+		fail int64
 		keys []store.APIKey
 	}
 	var groups []group
 	for _, k := range keys {
-		if len(groups) == 0 || groups[len(groups)-1].prio != k.Priority {
-			groups = append(groups, group{prio: k.Priority, keys: []store.APIKey{k}})
+		r := statusRank(k.Status)
+		if len(groups) == 0 ||
+			groups[len(groups)-1].prio != k.Priority ||
+			groups[len(groups)-1].rank != r ||
+			groups[len(groups)-1].succ != k.SuccessCount ||
+			groups[len(groups)-1].fail != k.FailCount {
+			groups = append(groups, group{
+				prio: k.Priority, rank: r,
+				succ: k.SuccessCount, fail: k.FailCount,
+				keys: []store.APIKey{k},
+			})
 		} else {
 			groups[len(groups)-1].keys = append(groups[len(groups)-1].keys, k)
 		}
@@ -85,9 +118,13 @@ func (p *Pool) NextCandidatesForModel(ctx context.Context, n int, clientModel st
 		if len(g.keys) == 0 {
 			continue
 		}
-		start := int(p.rr.Add(1)-1) % len(g.keys)
-		rotated := append(g.keys[start:], g.keys[:start]...)
-		out = append(out, rotated...)
+		// Single-key bands keep SQL order (affinity / Laplace already applied).
+		if len(g.keys) == 1 {
+			out = append(out, g.keys...)
+		} else {
+			start := int(p.rr.Add(1)-1) % len(g.keys)
+			out = append(out, append(g.keys[start:], g.keys[:start]...)...)
+		}
 		if len(out) >= n {
 			return out[:n], nil
 		}
@@ -248,14 +285,19 @@ func (p *Pool) RecordFailure(ctx context.Context, id int64, cr ClassifyResult) e
 			until = &t
 		}
 	}
+	// Capacity is shared worker saturation, not a per-key fault: do not bump
+	// fail_count AND do not demote status to rate_limited (that would push the
+	// key behind every still-"valid" peer under quality-aware ordering).
+	status := cr.Status
+	if cr.Capacity {
+		status = store.StatusValid
+	}
 	err := p.store.ApplyOutcome(ctx, id, store.KeyOutcome{
-		Status:        cr.Status,
+		Status:        status,
 		LastError:     cr.Message,
 		CooldownUntil: until,
 		Success:       false,
 		Disable:       disable,
-		// Capacity is shared worker saturation, not a key fault — keep
-		// success_rate ranking intact across same-key capacity retries.
 		SkipFailCount: cr.Capacity,
 	})
 	if err == nil && disable {

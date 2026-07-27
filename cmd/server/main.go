@@ -187,6 +187,9 @@ func main() {
 		WebFS:      webFS,
 		Log:        log,
 		HTTPClient: client,
+		Version:    version,
+		Commit:     commit,
+		Date:       date,
 	})
 
 	srv := &http.Server{

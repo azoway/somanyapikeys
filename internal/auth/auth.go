@@ -79,6 +79,9 @@ func RequireBearer(expected string, next http.Handler) http.Handler {
 // Access-key auth is tried first so a GATEWAY_TOKEN that was also seeded as an
 // access_keys row still carries expiry / quota / allowlist / log attribution.
 // Pure legacy (token only in env, no DB row) remains a tenancy-blind fallback.
+//
+// If the secret matches a known access key that is disabled or expired,
+// authentication fails closed — legacy GATEWAY_TOKEN must not revive it.
 func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := BearerToken(r)
@@ -89,13 +92,23 @@ func RequireBearerMulti(legacy string, v AccessKeyValidator, next http.Handler) 
 		if v != nil {
 			if authn, ok := v.(AccessKeyAuthenticator); ok {
 				a, err := authn.AuthenticateAccessKey(r.Context(), tok)
-				if err == nil && a != nil {
+				if err != nil {
+					// Known-but-rejected (disabled/expired) or store failure:
+					// do not fall through to legacy for the same secret.
+					unauthorized(w)
+					return
+				}
+				if a != nil {
 					next.ServeHTTP(w, r.WithContext(WithAccessKeyAuth(r.Context(), a)))
 					return
 				}
 			} else {
 				ok, err := v.ValidateAccessKey(r.Context(), tok)
-				if err == nil && ok {
+				if err != nil {
+					unauthorized(w)
+					return
+				}
+				if ok {
 					next.ServeHTTP(w, r)
 					return
 				}

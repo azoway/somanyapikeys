@@ -46,15 +46,31 @@ func (f fakeValidator) ValidateAccessKey(ctx context.Context, plain string) (boo
 }
 
 type fakeAuthn struct {
-	id int64
+	id       int64
+	reject   error // non-nil => known-but-rejected (disabled/expired)
+	matchTok string
 }
 
 func (f fakeAuthn) ValidateAccessKey(ctx context.Context, plain string) (bool, error) {
-	return plain == "ak-good", nil
+	tok := f.matchTok
+	if tok == "" {
+		tok = "ak-good"
+	}
+	if f.reject != nil && plain == tok {
+		return false, f.reject
+	}
+	return plain == tok, nil
 }
 func (f fakeAuthn) AuthenticateAccessKey(ctx context.Context, plain string) (*store.AccessKeyAuth, error) {
-	if plain != "ak-good" {
+	tok := f.matchTok
+	if tok == "" {
+		tok = "ak-good"
+	}
+	if plain != tok {
 		return nil, nil
+	}
+	if f.reject != nil {
+		return nil, f.reject
 	}
 	return &store.AccessKeyAuth{ID: f.id, RateLimitPerMin: 10}, nil
 }
@@ -128,6 +144,38 @@ func TestRequireBearerMultiUnauthorized(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if body["error"] == nil {
 		t.Fatalf("body %s", rec.Body.String())
+	}
+}
+
+// A known access key that is disabled/expired must not be revived by legacy
+// GATEWAY_TOKEN equality (common after bootstrap seeds the same secret).
+func TestRequireBearerMultiRejectedDoesNotFallThroughToLegacy(t *testing.T) {
+	h := RequireBearerMulti("ak-good", fakeAuthn{id: 1, reject: store.ErrAccessKeyRejected}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("handler must not run for rejected access key")
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer ak-good")
+	h.ServeHTTP(rec, req)
+	if rec.Code != 401 {
+		t.Fatalf("code=%d want 401 (no legacy fallthrough)", rec.Code)
+	}
+}
+
+// Pure legacy (env-only secret, no DB row) still works when auth returns nil,nil.
+func TestRequireBearerMultiLegacyWhenAccessKeyUnknown(t *testing.T) {
+	h := RequireBearerMulti("legacy-only", fakeAuthn{id: 1, matchTok: "ak-other"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if AccessKeyAuthFromContext(r.Context()) != nil {
+			t.Fatal("legacy path must not attach AccessKeyAuth")
+		}
+		w.WriteHeader(200)
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer legacy-only")
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code=%d want 200", rec.Code)
 	}
 }
 

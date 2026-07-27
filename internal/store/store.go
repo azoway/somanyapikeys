@@ -21,8 +21,11 @@ type Store struct {
 
 	// Short-lived cache for PickCandidatesForModel (hot path on every /v1 request).
 	// Invalidated on key/endpoint/model-map/discovery mutations.
-	candCacheMu sync.Mutex
-	candCache   map[string]candCacheEntry
+	// candCacheGen is bumped on every invalidate so a concurrent uncached fill
+	// cannot write a pre-invalidate snapshot back into the cache (TOCTOU).
+	candCacheMu  sync.Mutex
+	candCache    map[string]candCacheEntry
+	candCacheGen uint64
 
 	// crypto is this store's at-rest encryption state; the zero value means
 	// plaintext. Set via OpenWithOptions or SetKeyEncryptionSecret.
@@ -32,8 +35,9 @@ type Store struct {
 	// set via OpenWithOptions or SetAllowPrivateEndpoints.
 	allowPrivate atomic.Pointer[bool]
 
-	// accessKeyHashGap counts enabled access_keys rows with an empty key_hash.
-	// When zero, AuthenticateAccessKey skips the decrypt-scan slow path.
+	// accessKeyHashGap counts access_keys rows with an empty key_hash
+	// (enabled or disabled). When zero, AuthenticateAccessKey skips the
+	// decrypt-scan slow path.
 	accessKeyHashGap atomic.Int64
 }
 
