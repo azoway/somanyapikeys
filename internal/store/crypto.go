@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -303,6 +304,8 @@ func dbHasSealedKeyMaterial(dbPath string) bool {
 		return false
 	}
 	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	// Single-connection peek; ignore missing tables (pre-migrate / empty).
 	var n int
 	q := `
@@ -311,7 +314,7 @@ SELECT (
   (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='access_keys') +
   (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta')
 )`
-	if err := db.QueryRow(q).Scan(&n); err != nil || n == 0 {
+	if err := db.QueryRowContext(ctx, q).Scan(&n); err != nil || n == 0 {
 		return false
 	}
 	checks := []string{
@@ -321,7 +324,7 @@ SELECT (
 	}
 	for _, c := range checks {
 		var one int
-		if err := db.QueryRow(c).Scan(&one); err == nil {
+		if err := db.QueryRowContext(ctx, c).Scan(&one); err == nil {
 			return true
 		}
 	}

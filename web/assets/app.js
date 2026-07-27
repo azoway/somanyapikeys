@@ -6,6 +6,7 @@
 const TOKEN_KEY = "smak_admin_token";
 
 const LANG_KEY = "smak_lang";
+const THEME_KEY = "smak_theme";
 
 const I18N = {
   zh: {
@@ -63,6 +64,8 @@ const I18N = {
     lang: "语言",
     logout: "退出",
     refresh: "刷新",
+    theme_to_light: "切换到明亮主题",
+    theme_to_dark: "切换到暗黑主题",
     source: "Source",
     login_expired: "登录已失效",
     console: "控制台",
@@ -513,6 +516,8 @@ const I18N = {
     lang: "Lang",
     logout: "Log out",
     refresh: "Refresh",
+    theme_to_light: "Switch to light theme",
+    theme_to_dark: "Switch to dark theme",
     source: "Source",
     login_expired: "Session expired",
     console: "Console",
@@ -916,6 +921,7 @@ function getLang() {
 }
 
 let lang = getLang();
+let theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
 
 function t(key, params) {
   const pack = I18N[lang] || I18N.zh;
@@ -932,6 +938,35 @@ function setLang(next) {
   lang = next === "en" ? "en" : "zh";
   localStorage.setItem(LANG_KEY, lang);
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+}
+
+function applyTheme(next, persist = true) {
+  theme = next === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.colorScheme = theme;
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (_) {}
+  }
+  document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+    const label = t(theme === "dark" ? "theme_to_light" : "theme_to_dark");
+    btn.innerHTML = icon(theme === "dark" ? "sun" : "moon");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-pressed", String(theme === "light"));
+  });
+}
+
+function themeToggleHTML(extraClass = "") {
+  const label = t(theme === "dark" ? "theme_to_light" : "theme_to_dark");
+  return `<button type="button" class="icon-btn theme-toggle ${extraClass}" data-theme-toggle title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}" aria-pressed="${theme === "light"}">${icon(theme === "dark" ? "sun" : "moon")}</button>`;
+}
+
+function bindThemeToggles() {
+  document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(theme === "dark" ? "light" : "dark"));
+  });
 }
 
 
@@ -1115,6 +1150,8 @@ function icon(name) {
     settings: `<circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72 1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>`,
     radar: `<path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0"/><path d="M12 12a7 7 0 0 1 7 7"/><path d="M12 12a14 14 0 0 1 14 14"/><circle cx="12" cy="12" r="10"/>`,
     refresh: `<path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/>`,
+    sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>`,
+    moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>`,
     trash: `<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14Z"/>`,
     download: `<path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>`,
     play: `<path d="M8 5v14l11-7L8 5Z"/>`,
@@ -1171,6 +1208,7 @@ function renderLogin() {
           </div>
         </div>
         <div class="toolbar" style="justify-content:flex-end;margin-bottom:8px">
+          ${themeToggleHTML("login-theme-toggle")}
           <div class="seg" id="login-lang">
             <button type="button" data-lang="zh" class="${lang === "zh" ? "active" : ""}">中文</button>
             <button type="button" data-lang="en" class="${lang === "zh" ? "" : "active"}">EN</button>
@@ -1215,6 +1253,7 @@ function renderLogin() {
       renderLogin();
     });
   });
+  bindThemeToggles();
 }
 
 /* ── Shell ── */
@@ -1283,6 +1322,7 @@ function shell(title, bodyHTML) {
           </div>
           <div class="topbar-actions">
             ${githubLink("icon-btn github-link-top", "")}
+            ${themeToggleHTML()}
             <button class="btn btn-ghost btn-sm" id="btn-refresh" title="${t("refresh")}">${icon("refresh")} ${t("refresh")}</button>
             <button class="btn btn-ghost btn-sm" id="btn-logout" title="${t("logout")}">${icon("logout")}</button>
           </div>
@@ -1307,6 +1347,7 @@ function abortChatIfLeaving(nextPage) {
 }
 
 function bindShell() {
+  bindThemeToggles();
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.page;

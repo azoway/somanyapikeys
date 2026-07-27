@@ -4,6 +4,20 @@
 
 `0.x` 阶段破坏性变更随次版本号（minor）发布，升级前请阅读对应版本的 **破坏性变更** 小节。
 
+## [v0.7.2] - 2026-07-27
+
+管理台新增可持久化的明亮主题，并修复发布门禁发现的启动期数据库探测 context 问题。
+
+### 新增
+
+- 管理台新增明亮 / 暗黑主题切换，登录页与控制台顶部均可操作。
+- 主题选择保存在浏览器 `localStorage`，刷新或重新登录后保持；页面首屏加载前应用主题，避免闪烁。
+- 明亮主题覆盖侧栏、面板、表格、图表、弹层、提示与窄屏布局，并保留中英文无障碍标签。
+
+### 修复
+
+- 启动期密文探测改用带 5 秒超时的 `QueryRowContext`，避免锁住或异常数据库无限阻塞启动，并满足 CI `noctx` 门禁。
+
 ## [v0.7.1] - 2026-07-27
 
 v0.7.0 发布后审查修复：访问密钥 fail-closed、加密 sidecar 防误重生、调度/代理热路径正确性，以及总览页版本展示。
@@ -175,6 +189,8 @@ v0.7.0 发布后审查修复：访问密钥 fail-closed、加密 sidecar 防误�
 
 首个版本：OpenAI 兼容的多端点 Key 池网关、日志自动清理、基于对话的 Key 探测、中英文 Web 管理台。
 
+[v0.7.2]: https://github.com/azoway/somanyapikeys/releases/tag/v0.7.2
+[v0.7.1]: https://github.com/azoway/somanyapikeys/releases/tag/v0.7.1
 [v0.7.0]: https://github.com/azoway/somanyapikeys/releases/tag/v0.7.0
 [v0.6.0]: https://github.com/azoway/somanyapikeys/releases/tag/v0.6.0
 [v0.5.0]: https://github.com/azoway/somanyapikeys/releases/tag/v0.5.0
